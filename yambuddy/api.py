@@ -33,6 +33,7 @@ from .ym import (
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
+ASSETS_DIR = Path(__file__).parent.parent / "assets"
 
 app = FastAPI(title="YAMBuddy", version=__version__)
 
@@ -579,6 +580,11 @@ def album_tracks_endpoint(album: str = "", album_id: int | None = None) -> dict:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    return FileResponse(ASSETS_DIR / "YAMB.ico")
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

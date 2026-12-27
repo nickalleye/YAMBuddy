@@ -23,7 +23,10 @@ a = Analysis(
     [str(ROOT / "launcher.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(ROOT / "yambuddy" / "static"), "yambuddy/static")],
+    datas=[
+        (str(ROOT / "yambuddy" / "static"), "yambuddy/static"),
+        (str(ROOT / "assets"), "assets"),
+    ],
     hiddenimports=[
         "uvicorn.logging",
         "uvicorn.loops.auto",
@@ -58,5 +61,5 @@ exe = EXE(
     upx_exclude=[],
     runtime_tmpdir=None,
     console=True,
-    # icon="icon.ico",
+    icon=str(ROOT / "assets" / "YAMB.ico"),
 )
