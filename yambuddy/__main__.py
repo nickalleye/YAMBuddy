@@ -35,10 +35,23 @@ def main(argv: list[str] | None = None) -> None:
     print(f"YAMBuddy: {url}")
 
     if not args.no_browser:
+        def _wait_ready(timeout: float = 30.0) -> bool:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.5)
+                    if s.connect_ex((args.host, port)) == 0:
+                        return True
+                time.sleep(0.1)
+            return False
+
         def _open() -> None:
-            time.sleep(0.6)
+            if not _wait_ready():
+                print("сервер не запустился, браузер не открыт")
+                return
             try:
-                webbrowser.open(url)
+                if not webbrowser.open(url):
+                    print(f"не удалось открыть браузер, открой вручную: {url}")
             except Exception as e:  # noqa: BLE001
                 print(f"не удалось открыть браузер: {e}")
 

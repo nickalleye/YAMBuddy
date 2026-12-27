@@ -9,5 +9,5 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-python -m pip install -q pyinstaller
+python -m pip install -q -e . pyinstaller
 python -m PyInstaller --noconfirm YAMBuddy.spec

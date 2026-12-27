@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+# -*- mode: python -*-
 # Spec-файл PyInstaller для YAMBuddy.
 #
 # Сборка из Windows (PowerShell / cmd), из корня репозитория:
@@ -6,9 +6,13 @@
 #   py -m PyInstaller --noconfirm YAMBuddy.spec
 # Готовый файл: dist\YAMBuddy.exe
 
+import os
 from pathlib import Path
 
-ROOT = Path(SPECPATH)  # каталог, где лежит этот spec
+from PyInstaller.building.api import EXE, PYZ
+from PyInstaller.building.build_main import Analysis
+
+ROOT = Path(globals().get("SPECPATH") or os.getcwd())  # каталог, где лежит этот spec
 
 block_cipher = None
 
