@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YAMBuddy
+Comment=Помощник для Яндекс Музыки
+Exec=/home/nickalleye/Github/yandexmusicplaylists/.venv/bin/python -m yambuddy
+Path=/home/nickalleye/Github/yandexmusicplaylists
+Icon=/home/nickalleye/Github/yandexmusicplaylists/assets/YAMB.png
+Terminal=true
+Categories=AudioVideo;Network;
+StartupNotify=false

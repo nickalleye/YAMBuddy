@@ -9,8 +9,11 @@
 import os
 from pathlib import Path
 
-from PyInstaller.building.api import EXE, PYZ
-from PyInstaller.building.build_main import Analysis
+# Analysis, PYZ и EXE PyInstaller подставляет сам при выполнении spec.
+# Импорт ниже нужен только для подсказок редактора и подавлен от проверки:
+# без установленного PyInstaller Zed ругался на неизвестные модули.
+from PyInstaller.building.api import EXE, PYZ  # type: ignore[import-not-found]
+from PyInstaller.building.build_main import Analysis  # type: ignore[import-not-found]
 
 ROOT = Path(globals().get("SPECPATH") or os.getcwd())  # каталог, где лежит этот spec
 
