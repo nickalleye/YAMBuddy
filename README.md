@@ -1,22 +1,53 @@
 ## ⚠️DISCLAIMER - VIBECODE WARNING⚠️
 
-I have zero programming experience. I only have basic system administration / helpdesk / tool support skills. This code was created by DeepSeek with my prompts. I merely tested it and suggested improvements. 
+У меня нет опыта программирования. Есть только базовые навыки системного администрирования / техподдержки. Этот код написан с помощью ИИ по моим запросам. Я лишь тестировал его и предлагал улучшения.
 
-# yandexmusicplaylists
-Script for User JS/CSS Chrome extension, allowing the user to automatically add an album to a yandex.music playlist preserving the track order. It doesn't use any APIs, just emulates your clicks. Tested with the 1440p screen resolution.
+# YAMBuddy
 
-Compatible with userscript managers such as Tampermonkey and User JavaScript and CSS.
+Помощник для Яндекс Музыки: добавление альбомов в плейлисты, просмотр истории прослушиваний и статистики а-ля last.fm.
 
-# Requirements
+Локальное веб-приложение, которое работает через **официальный REST API** (`api.music.yandex.net`).
 
-- yandex.music account (not sure about the free one, I have a premium account)
-- User JavaScript and CSS Chrome Extension - https://chromewebstore.google.com/detail/user-javascript-and-css/nbhcbdghjpllgmfilhnhkllmkecfmpld?hl=ru
+## Требования
 
-# Setup guide
+- аккаунт Яндекс Музыки (на бесплатных аккаунтах проверок не было)
+- Python 3.11+ (в репозитории есть `.venv`)
 
-1) install the Extension according to the guide provided on the webstore
-2) create a new script and paste the contents of the yandexmusicplaylists.js file into its body
-3) in the URL pattern field on the upper part of the screen, add "https://music.yandex.ru/*"
-4) create a playlist on yandex.music and give it a short simple name like P01
-5) open an album on the yandex.music website and type the name of the playlist in the appearing window (upper right corner)
-6) click "Добавить" and wait for it to finish.
+## Запуск
+
+```sh
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/python -m yambuddy
+```
+
+Поднимает локальный сервер на `127.0.0.1` и открывает интерфейс в браузере.
+Опции: `--port N`, `--no-browser`.
+
+## Вход (один раз)
+
+Нажми **Войти** на вкладке «Настройки». Приложение запросит код OAuth Device Flow
+и покажет **8-символьный код** и ссылку на `ya.ru/device`.
+
+1. Открой ссылку и войди в свой аккаунт Яндекса (если запросит 6-значный ключ - его надо искать в мобильном приложении).
+2. Введи 8-символьный код.
+
+Токен и `uid` сохраняются в `~/.config/yambuddy/config.json` (права 600).
+
+Подробности API:
+
+- `GET /albums/{id}/with-tracks` — треки альбома (без авторизации)
+- `GET /search?text=...&type=album` — поиск альбомов (без авторизации)
+- `GET /users/{uid}/playlists/list` — плейлисты (с авторизацией)
+- `GET /users/{uid}/playlists/{kind}` — плейлист с треками (с авторизацией)
+- `POST /users/{uid}/playlists/{kind}/change` — запись плейлиста, тело:
+  `kind`, `revision`, `diff`
+  где `diff = [{"op":"insert","at":N,"tracks":[{"id":T,"albumId":A}]}]`
+
+Авторизованные запросы используют `Authorization: OAuth <token>`.
+Токен получается через OAuth Device Flow (`oauth.yandex.ru/device/code` → `/token`).
+
+## Разработка
+
+```sh
+.venv/bin/python -m pytest -q
+```

@@ -1,0 +1,584 @@
+"""FastAPI-приложение: auth через Device Flow, поиск альбомов, добавление в плейлист.
+
+Сервер слушает только 127.0.0.1 — локально, не наружу.
+"""
+from __future__ import annotations
+
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import __version__
+from .config import load_config, save_config
+from .saved import list_saved, remove_album, save_album
+from .ym import (
+    YMAuthError,
+    YMClient,
+    YMError,
+    album_track_ids,
+    album_tracks,
+    build_insert_diff,
+    cover_url,
+    history_stats,
+    history_tracks,
+    parse_album_id,
+    playlist_existing_keys,
+    playlist_tracks,
+)
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+app = FastAPI(title="YAMBuddy", version=__version__)
+
+
+# ============================================================
+# Модели запросов
+# ============================================================
+class ConfigPayload(BaseModel):
+    token: str = ""
+    uid: str = ""
+
+
+class AddPayload(BaseModel):
+    album: str = ""
+    album_id: int | None = None
+    playlist_kind: int | str | None = None
+    skip_existing: bool = True
+    at_end: bool = True
+    track_ids: list[int] | None = None
+
+
+# ============================================================
+# Аутентификация (Device Flow) — состояние в памяти
+# ============================================================
+_auth_lock = threading.Lock()
+_auth_state: dict = {
+    "device_code": None,
+    "user_code": None,
+    "verification_url": None,
+    "expires_at": 0.0,
+    "interval": 5,
+    "status": "idle",  # idle | pending | done | error
+    "error": None,
+    "token": None,
+    "uid": None,
+}
+
+
+def _client_from_config() -> YMClient:
+    cfg = load_config()
+    return YMClient(token=cfg.token, uid=cfg.uid)
+
+
+# ============================================================
+# Config
+# ============================================================
+@app.get("/api/config")
+def get_config() -> dict:
+    cfg = load_config()
+    return {
+        "config": {"token": cfg.token, "uid": cfg.uid},
+        "have_token": bool(cfg.token),
+        "path": cfg.path,
+    }
+
+
+@app.put("/api/config")
+def put_config(payload: ConfigPayload) -> dict:
+    cfg = load_config()
+    cfg.token = payload.token
+    cfg.uid = payload.uid
+    p = save_config(cfg)
+    return {"saved": True, "path": str(p)}
+
+
+# ============================================================
+# Auth: Device Flow
+# ============================================================
+@app.post("/api/auth/start")
+def auth_start() -> dict:
+    """Запросить device code и начать фоновый опрос токена."""
+    with _auth_lock:
+        if _auth_state["status"] == "pending" and time.time() < _auth_state["expires_at"]:
+            return {
+                "user_code": _auth_state["user_code"],
+                "verification_url": _auth_state["verification_url"],
+                "expires_in": max(0, int(_auth_state["expires_at"] - time.time())),
+                "interval": _auth_state["interval"],
+            }
+
+        device_id = secrets.token_hex(5)
+        try:
+            code = YMClient().request_device_code(device_id)
+        except (YMError, Exception) as e:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=f"Не удалось получить код: {e}")
+
+        _auth_state.update(
+            device_code=code.get("device_code"),
+            user_code=code.get("user_code"),
+            verification_url=code.get("verification_url") or "https://ya.ru/device",
+            expires_at=time.time() + float(code.get("expires_in") or 300),
+            interval=float(code.get("interval") or 5),
+            status="pending",
+            error=None,
+            token=None,
+            uid=None,
+        )
+
+        def poll() -> None:
+            client = YMClient()
+            device_code = _auth_state["device_code"]
+            interval = _auth_state["interval"]
+            deadline = _auth_state["expires_at"]
+            while time.time() < deadline:
+                time.sleep(interval)
+                try:
+                    tok = client.poll_device_token(device_code)
+                except Exception as e:  # noqa: BLE001
+                    with _auth_lock:
+                        _auth_state["status"] = "error"
+                        _auth_state["error"] = str(e)
+                    return
+                if tok:
+                    token = tok.get("access_token") or ""
+                    if not token:
+                        continue
+                    try:
+                        client.token = token
+                        uid = client.fetch_uid()
+                    except Exception as e:  # noqa: BLE001
+                        with _auth_lock:
+                            _auth_state["status"] = "error"
+                            _auth_state["error"] = f"Токен получен, но uid не получен: {e}"
+                        return
+                    cfg = load_config()
+                    cfg.token = token
+                    cfg.uid = uid
+                    save_config(cfg)
+                    with _auth_lock:
+                        _auth_state["status"] = "done"
+                        _auth_state["token"] = token
+                        _auth_state["uid"] = uid
+                    return
+
+            with _auth_lock:
+                if _auth_state["status"] == "pending":
+                    _auth_state["status"] = "error"
+                    _auth_state["error"] = "Код истёк, попробуйте снова"
+
+        threading.Thread(target=poll, daemon=True).start()
+        return {
+            "user_code": _auth_state["user_code"],
+            "verification_url": _auth_state["verification_url"],
+            "expires_in": int(code.get("expires_in") or 300),
+            "interval": _auth_state["interval"],
+        }
+
+
+@app.get("/api/auth/status")
+def auth_status() -> dict:
+    with _auth_lock:
+        st = dict(_auth_state)
+    return {
+        "status": st["status"],
+        "error": st["error"],
+        "user_code": st["user_code"] if st["status"] == "pending" else None,
+        "verification_url": st["verification_url"] if st["status"] == "pending" else None,
+        "have_token": bool(load_config().token),
+        "uid": load_config().uid,
+    }
+
+
+@app.post("/api/auth/logout")
+def auth_logout() -> dict:
+    cfg = load_config()
+    cfg.token = ""
+    cfg.uid = ""
+    save_config(cfg)
+    with _auth_lock:
+        _auth_state.update(status="idle", error=None, token=None, uid=None)
+    return {"ok": True}
+
+
+# ============================================================
+# Поиск альбомов (без токена)
+# ============================================================
+@app.get("/api/search")
+def search(q: str = "", limit: int = 10) -> dict:
+    q = (q or "").strip()
+    if not q:
+        return {"albums": []}
+    # Прямой URL или ID — сразу отдаём альбом
+    album_id = parse_album_id(q)
+    if album_id is not None:
+        try:
+            alb = YMClient().album_with_tracks(album_id)
+        except YMError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        return {"albums": [_album_brief(alb)]}
+    try:
+        results = YMClient().search_albums(q)
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"albums": [_album_brief(a) for a in results[:limit]]}
+
+
+def _album_brief(a: dict) -> dict:
+    artists = ", ".join(x.get("name", "") for x in (a.get("artists") or []) if x.get("name"))
+    return {
+        "id": a.get("id"),
+        "title": a.get("title"),
+        "artists": artists,
+        "year": a.get("year"),
+        "track_count": a.get("trackCount"),
+    }
+
+
+# ============================================================
+# История прослушивания
+# ============================================================
+@app.get("/api/history")
+def history(limit_days: int = 14) -> dict:
+    """История прослушивания: дни с контекстами и треками."""
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        tabs = client.music_history(full_models_count=500)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    days = history_tracks(tabs)
+    _fill_history_titles(client, days)
+    if limit_days:
+        days = days[: max(0, limit_days)]
+    total = sum(len(it["tracks"]) for d in days for it in d["items"])
+    return {"days": days, "tracks_total": total}
+
+
+# ============================================================
+# Статистика прослушиваний
+# ============================================================
+@app.get("/api/history-stats")
+def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
+    big_covers = bool(big)
+    """Топы треков/исполнителей/альбомов по истории прослушиваний."""
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        tabs = client.music_history(full_models_count=500)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    days = history_tracks(tabs)
+    _fill_history_titles(client, days)
+    period_days = {"today": 1, "7d": 7, "all": None}.get(period or "all")
+    stats = history_stats(days, period_days, big_covers=big_covers)
+    # названия и обложки альбомов для топа (если не пришли из истории)
+    for alb in stats["top_albums"]:
+        try:
+            full = client.album_with_tracks(alb["album_id"])
+            alb["title"] = full.get("title") or alb.get("title") or ""
+            alb["artists"] = ", ".join(
+                x.get("name", "") for x in (full.get("artists") or []) if x.get("name")
+            )
+            if not alb.get("cover"):
+                alb["cover"] = cover_url(
+                    full.get("coverUri") or full.get("cover"),
+                    "400x400" if big_covers else "200x200",
+                )
+        except YMError:
+            pass
+    return stats
+
+
+def _fill_history_titles(client: YMClient, days: list[dict]) -> None:
+    """Добирает названия/артистов треков истории через /tracks/ (пачками)."""
+    missing = []
+    seen: set[tuple[int, int]] = set()
+    for d in days:
+        for it in d["items"]:
+            for t in it["tracks"]:
+                key = (t["id"], t["album_id"])
+                if not t.get("title") and key not in seen:
+                    seen.add(key)
+                    missing.append(key)
+    if not missing:
+        return
+    try:
+        raw = client.tracks_by_ids(missing)
+    except YMError:
+        return
+    by_key = {}
+    for r in raw:
+        tid = r.get("realId") or r.get("id")
+        albums = r.get("albums") or []
+        aid = r.get("album_id") or r.get("albumId") or (albums[0].get("id") if albums and isinstance(albums[0], dict) else None)
+        if tid and aid:
+            by_key[(int(tid), int(aid))] = r
+    for d in days:
+        for it in d["items"]:
+            for t in it["tracks"]:
+                if t.get("title"):
+                    continue
+                r = by_key.get((t["id"], t["album_id"]))
+                if not r:
+                    continue
+                t["title"] = r.get("title") or ""
+                t["version"] = r.get("version") or ""
+                artists_raw = r.get("artists") or []
+                t["artists"] = ", ".join(
+                    a.get("name", "") for a in artists_raw if a.get("name")
+                )
+                t["artist_covers"] = {
+                    a.get("name", ""): cover_url(a.get("cover"), "200x200")
+                    for a in artists_raw
+                    if a.get("name")
+                }
+                albums_raw = r.get("albums") or []
+                if albums_raw and isinstance(albums_raw[0], dict):
+                    t["album_cover"] = cover_url(
+                        albums_raw[0].get("cover") or albums_raw[0].get("coverUri"), "200x200"
+                    )
+                t["duration_ms"] = r.get("durationMs") or 0
+                t["available"] = r.get("available", True)
+
+
+# ============================================================
+# Сохранённые альбомы (локальный кэш)
+# ============================================================
+@app.get("/api/saved")
+def saved_list() -> dict:
+    return {"albums": list_saved()}
+
+
+class SaveAlbumPayload(BaseModel):
+    album: str = ""
+    album_id: int | None = None
+
+
+@app.post("/api/saved")
+def saved_add(payload: SaveAlbumPayload) -> dict:
+    aid = payload.album_id or parse_album_id(payload.album)
+    if aid is None:
+        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
+    try:
+        alb = YMClient().album_with_tracks(aid)
+    except YMError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    brief = _album_brief(alb)
+    items = save_album(brief)
+    return {"saved": True, "album": brief, "albums": items}
+
+
+@app.delete("/api/saved/{album_id}")
+def saved_delete(album_id: int) -> dict:
+    return {"ok": True, "albums": remove_album(album_id)}
+
+
+# ============================================================
+# Плейлисты
+# ============================================================
+@app.get("/api/playlists")
+def playlists() -> dict:
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        items = client.list_playlists()
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    out = []
+    for p in items:
+        out.append(
+            {
+                "kind": p.get("kind"),
+                "title": p.get("title"),
+                "track_count": p.get("trackCount"),
+                "revision": p.get("revision"),
+                "visibility": p.get("visibility"),
+            }
+        )
+    return {"playlists": out, "uid": cfg.uid}
+
+
+# ============================================================
+# Содержимое плейлиста (для просмотра)
+# ============================================================
+@app.get("/api/playlist-tracks")
+def playlist_tracks_endpoint(kind: int | str | None = None) -> dict:
+    if kind in (None, ""):
+        raise HTTPException(status_code=400, detail="Выберите плейлист")
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        pl = client.get_playlist(kind)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {
+        "title": pl.get("title"),
+        "revision": pl.get("revision"),
+        "tracks": playlist_tracks(pl),
+    }
+
+
+# ============================================================
+# Очистка плейлиста
+# ============================================================
+class ClearPayload(BaseModel):
+    playlist_kind: int | str | None = None
+    confirm: bool = False
+
+
+@app.post("/api/clear-playlist")
+def clear_playlist_endpoint(payload: ClearPayload) -> dict:
+    """Удалить все треки из выбранного плейлиста (требует confirm=true)."""
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="Нужно подтверждение")
+    if payload.playlist_kind in (None, ""):
+        raise HTTPException(status_code=400, detail="Выберите плейлист")
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        pl = client.get_playlist(payload.playlist_kind)
+        removed = client.clear_playlist(payload.playlist_kind)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return {"cleared": True, "removed": removed, "playlist_title": pl.get("title")}
+
+
+# ============================================================
+# Preview + Run (добавление)
+# ============================================================
+def _resolve_album(payload: AddPayload) -> dict:
+    album_id = payload.album_id or parse_album_id(payload.album)
+    if album_id is None:
+        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
+    try:
+        return YMClient().album_with_tracks(album_id)
+    except YMError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
+    if payload.playlist_kind in (None, ""):
+        raise HTTPException(status_code=400, detail="Выберите плейлист")
+    try:
+        return client.get_playlist(payload.playlist_kind)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/preview")
+def preview(payload: AddPayload) -> dict:
+    """Dry-run: что будет добавлено, без записи."""
+    album = _resolve_album(payload)
+    cfg = load_config()
+    existing: set[tuple[int, int]] = set()
+    playlist_title = None
+    playlist_len = 0
+    if cfg.token and payload.playlist_kind not in (None, ""):
+        client = YMClient(token=cfg.token, uid=cfg.uid)
+        pl = _resolve_playlist(payload, client)
+        existing = playlist_existing_keys(pl)
+        playlist_title = pl.get("title")
+        playlist_len = len(pl.get("tracks") or [])
+
+    at = playlist_len if payload.at_end else 0
+    diff, added, skipped = build_insert_diff(
+        album, existing, skip_existing=payload.skip_existing, at=at, track_ids=payload.track_ids
+    )
+    return {
+        "album": _album_brief(album),
+        "playlist_title": playlist_title,
+        "tracks_total": len(album_track_ids(album)),
+        "will_add": added,
+        "will_skip": skipped,
+        "diff": diff,
+    }
+
+
+@app.post("/api/add")
+def add(payload: AddPayload) -> dict:
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    album = _resolve_album(payload)
+    pl = _resolve_playlist(payload, client)
+
+    existing = playlist_existing_keys(pl)
+    playlist_len = len(pl.get("tracks") or [])
+    at = playlist_len if payload.at_end else 0
+
+    diff, added, skipped = build_insert_diff(
+        album, existing, skip_existing=payload.skip_existing, at=at, track_ids=payload.track_ids
+    )
+    summary = {
+        "album": _album_brief(album),
+        "playlist_title": pl.get("title"),
+        "tracks_total": len(album_track_ids(album)),
+        "added": 0,
+        "skipped": skipped,
+    }
+    if not diff:
+        return summary
+
+    revision = int(pl.get("revision") or 1)
+    try:
+        client.change_playlist(payload.playlist_kind or "", diff, revision)
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    summary["added"] = added
+    return summary
+
+
+@app.get("/api/album-tracks")
+def album_tracks_endpoint(album: str = "", album_id: int | None = None) -> dict:
+    """Список треков альбома с флагом extra (live/demo/remix/интро) и признаком already."""
+    aid = album_id or parse_album_id(album)
+    if aid is None:
+        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
+    try:
+        alb = YMClient().album_with_tracks(aid)
+    except YMError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return {"album": _album_brief(alb), "tracks": album_tracks(alb)}
+
+
+# ============================================================
+# Статика
+# ============================================================
+@app.get("/")
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

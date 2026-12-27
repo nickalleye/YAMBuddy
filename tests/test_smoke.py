@@ -1,0 +1,261 @@
+"""Быстрые проверки без обращения к сети: разбор ID, сборка diff."""
+from __future__ import annotations
+
+from yambuddy.ym import (
+    album_track_ids,
+    album_tracks,
+    build_insert_diff,
+    parse_album_id,
+    playlist_existing_keys,
+    track_is_extra,
+)
+
+
+def test_parse_album_id():
+    assert parse_album_id("32274221") == 32274221
+    assert parse_album_id("https://music.yandex.ru/album/32274221") == 32274221
+    assert parse_album_id("https://music.yandex.ru/album/43723917/track/155229443") == 43723917
+    assert parse_album_id("  ") is None
+    assert parse_album_id("not an album") is None
+
+
+def _album(tracks_per_volume: list[list[int]]) -> dict:
+    return {
+        "id": 100,
+        "volumes": [
+            [{"id": tid, "realId": tid} for tid in vol] for vol in tracks_per_volume
+        ],
+    }
+
+
+def test_album_track_ids_order():
+    album = _album([[1, 2], [3]])
+    assert album_track_ids(album) == [(1, 100), (2, 100), (3, 100)]
+
+
+def test_build_diff_insert_all():
+    album = _album([[1, 2, 3]])
+    diff, added, skipped = build_insert_diff(album, existing_keys=set(), at=5)
+    assert added == 3 and skipped == 0
+    assert diff == [
+        {
+            "op": "insert",
+            "at": 5,
+            "tracks": [
+                {"id": 1, "albumId": 100},
+                {"id": 2, "albumId": 100},
+                {"id": 3, "albumId": 100},
+            ],
+        }
+    ]
+
+
+def test_build_diff_skips_existing():
+    album = _album([[1, 2, 3]])
+    diff, added, skipped = build_insert_diff(album, existing_keys={(2, 100)})
+    assert added == 2 and skipped == 1
+    tracks = diff[0]["tracks"]
+    assert [t["id"] for t in tracks] == [1, 3]
+
+
+def test_build_diff_all_existing():
+    album = _album([[1, 2]])
+    diff, added, skipped = build_insert_diff(album, existing_keys={(1, 100), (2, 100)})
+    assert diff == [] and added == 0 and skipped == 2
+
+
+def test_build_diff_track_ids_subset():
+    album = _album([[1, 2, 3, 4]])
+    diff, added, skipped = build_insert_diff(album, existing_keys=set(), track_ids=[4, 2])
+    assert added == 2 and skipped == 0
+    # порядок альбома сохраняется, даже если ids пришли в другом порядке
+    assert [t["id"] for t in diff[0]["tracks"]] == [2, 4]
+
+
+def test_track_is_extra():
+    assert track_is_extra({"type": "comment", "title": "интро"})
+    assert track_is_extra({"type": "music", "title": "Song", "version": "Live"})
+    assert track_is_extra({"type": "music", "title": "Song", "version": "Dubman Remix"})
+    assert track_is_extra({"type": "music", "title": "Song (Demo)"})
+    assert track_is_extra({"type": "music", "title": "Песня (Акустика)"})
+    assert not track_is_extra({"type": "music", "title": "Song"})
+    assert not track_is_extra({"type": "music", "title": "Song", "version": "Album Version"})
+    assert not track_is_extra({"type": "music", "title": "Song", "version": "Original Version"})
+    assert not track_is_extra({"type": "music", "title": "Song", "version": "Radio Edit"})
+    # любая непустая пометка version — доп. версия
+    assert track_is_extra({"title": "Train Kept a Rollin'", "version": "Album OutTake"})
+    assert track_is_extra({"title": "Magic Me", "version": "Pre-LP Audition Tape"})
+    assert track_is_extra({"title": "Hello It's Me", "version": "Mono Single Mix"})
+    assert track_is_extra({"title": "Why Is It Me", "version": 'Early Version of "Lemming Song"'})
+    # пометка в скобках в названии
+    assert track_is_extra({"title": "Song (Pre-LP Audition Tape)"})
+    assert track_is_extra({"title": "Song (Abbey Road Version)"})
+    assert not track_is_extra({"title": "Song (Original)"})
+    assert not track_is_extra({"title": "Song (Album Version)"})
+
+
+def test_album_tracks_flags_extra():
+    album = {
+        "id": 100,
+        "artists": [{"name": "Artist"}],
+        "volumes": [
+            [
+                {"id": 1, "title": "Song", "type": "music"},
+                {"id": 2, "title": "Song (Live)", "type": "music", "version": "Live"},
+                {"id": 3, "title": "Интро", "type": "comment"},
+            ]
+        ],
+    }
+    tracks = album_tracks(album)
+    assert [t["index"] for t in tracks] == [1, 2, 3]
+    assert [t["extra"] for t in tracks] == [False, True, True]
+    assert tracks[0]["artists"] == "Artist"
+
+
+def test_playlist_existing_keys():
+    pl = {"tracks": [{"id": 1, "album_id": 100}, {"id": 2, "albumId": 100}]}
+    assert playlist_existing_keys(pl) == {(1, 100), (2, 100)}
+
+
+def test_saved_albums_roundtrip(tmp_path):
+    from yambuddy.saved import list_saved, remove_album, save_album
+
+    p = tmp_path / "saved.json"
+    assert list_saved(p) == []
+    items = save_album({"id": 1, "title": "A", "artists": "X"}, p)
+    items = save_album({"id": 2, "title": "B", "artists": "Y"}, p)
+    assert [x["id"] for x in items] == [2, 1]
+    # повторное сохранение id=1 обновляет запись без дублей
+    # повторное сохранение не дублирует
+    items = save_album({"id": 1, "title": "A2", "artists": "X"}, p)
+    assert len(items) == 2 and next(x for x in items if x["id"] == 1)["title"] == "A2"
+    items = remove_album(2, p)
+    assert [x["id"] for x in items] == [1]
+    assert list_saved(p)[0]["title"] == "A2"
+
+
+def test_history_tracks_parses_days():
+    from yambuddy.ym import history_tracks
+
+    tabs = [
+        {
+            "date": "2026-12-06",
+            "items": [
+                {
+                    "context": {
+                        "type": "album",
+                        "data": {"fullModel": {"album": {"title": "Alb"}}},
+                    },
+                    "tracks": [
+                        {
+                            "type": "track",
+                            "data": {
+                                "itemId": {"trackId": "10", "albumId": "20"},
+                                "fullModel": {
+                                    "id": "10",
+                                    "realId": "10",
+                                    "title": "Song",
+                                    "durationMs": 60000,
+                                    "artists": [{"name": "A"}],
+                                },
+                            },
+                        }
+                    ],
+                },
+                {"context": {"type": "other"}, "tracks": []},
+            ],
+        }
+    ]
+    days = history_tracks(tabs)
+    assert len(days) == 1 and days[0]["date"] == "2026-12-06"
+    it = days[0]["items"][0]
+    assert it["context_type"] == "album" and it["context_title"] == "Alb"
+    t = it["tracks"][0]
+    assert (t["id"], t["album_id"], t["title"], t["artists"]) == (10, 20, "Song", "A")
+
+
+def test_history_stats_tops():
+    import datetime as dt
+
+    from yambuddy.ym import history_stats
+
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+    days = [
+        {
+            "date": today.isoformat(),
+            "items": [
+                {
+                    "tracks": [
+                        {"id": 1, "album_id": 10, "title": "A", "artists": "X, Y", "duration_ms": 1000},
+                        {"id": 2, "album_id": 10, "title": "B", "artists": "X", "duration_ms": 2000},
+                    ]
+                }
+            ],
+        },
+        {
+            "date": yesterday.isoformat(),
+            "items": [
+                {"tracks": [{"id": 1, "album_id": 10, "title": "A", "artists": "X, Y", "duration_ms": 1000}]},
+                {"tracks": [{"id": 3, "album_id": 20, "title": "C", "artists": "Y", "duration_ms": 3000}]},
+            ],
+        },
+    ]
+    st = history_stats(days)
+    assert st["tracks_total"] == 4 and st["duration_ms"] == 7000 and st["days_count"] == 2
+    assert st["top_tracks"][0]["id"] == 1 and st["top_tracks"][0]["count"] == 2
+    assert st["top_artists"][0] == {"name": "X", "count": 3, "cover": ""}
+    assert st["top_albums"][0]["album_id"] == 10 and st["top_albums"][0]["count"] == 3
+    # «Сегодня» — только календарный сегодняшний день
+    st1 = history_stats(days, period_days=1)
+    assert st1["tracks_total"] == 2 and st1["days_count"] == 1
+    # «7 дней» захватывает оба дня
+    st7 = history_stats(days, period_days=7)
+    assert st7["tracks_total"] == 4 and st7["days_count"] == 2
+    # если в последний день истории прослушиваний не было — пусто
+    old = [{"date": (today - dt.timedelta(days=30)).isoformat(), "items": days[1]["items"]}]
+    st0 = history_stats(old, period_days=1)
+    assert st0["tracks_total"] == 0 and st0["top_tracks"] == []
+
+
+def test_clear_playlist_diff_shape():
+    # diff на очистку: delete по индексам [from, to)
+    from yambuddy.ym import YMClient
+
+    calls = []
+
+    class Fake(YMClient):
+        def get_playlist(self, kind):
+            return {"title": "T", "revision": 7, "tracks": [{"id": 1}, {"id": 2}, {"id": 3}]}
+
+        def change_playlist(self, kind, diff, revision):  # type: ignore[override]
+            calls.append((kind, diff, revision))
+            return {}
+
+    n = Fake(token="x", uid="1").clear_playlist("5")
+    assert n == 3
+    assert calls == [("5", [{"op": "delete", "from": 0, "to": 3}], 7)]
+
+
+def test_clear_playlist_empty():
+    from yambuddy.ym import YMClient
+
+    class Fake(YMClient):
+        def get_playlist(self, kind):
+            return {"title": "T", "revision": 1, "tracks": []}
+
+        def change_playlist(self, *a, **kw):  # type: ignore[override]
+            raise AssertionError("не должен вызываться")
+
+    assert Fake(token="x", uid="1").clear_playlist("5") == 0
+
+
+def test_playlist_existing_keys_nested():
+    # Формат полного плейлиста: треки вложены в item["track"] с albums[].id
+    pl = {
+        "tracks": [
+            {"id": 157796096, "track": {"id": "157796096", "realId": "157796096", "albums": [{"id": 44758773}]}},
+            {"id": 155225617, "track": {"id": "155225617", "albums": [{"id": 43722223}]}},
+        ]
+    }
+    assert playlist_existing_keys(pl) == {(157796096, 44758773), (155225617, 43722223)}
