@@ -9,3 +9,7 @@ __pycache__/
 *.pyc
 *.egg-info/
 .pytest_cache/
+
+# Сборка exe (PyInstaller)
+build/
+dist/
