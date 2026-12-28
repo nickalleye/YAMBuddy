@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from . import __version__
 from .config import load_config, save_config
+from .history_cache import merge_history
 from .saved import list_saved, remove_album, save_album
 from .ym import (
     YMAuthError,
@@ -259,10 +260,16 @@ def history(limit_days: int = 14) -> dict:
         raise HTTPException(status_code=502, detail=str(e))
     days = history_tracks(tabs)
     _fill_history_titles(client, days)
+    try:
+        all_days = merge_history(days)
+    except OSError:
+        # архив недоступен для записи — просто отдаём свежие дни
+        all_days = days
     if limit_days:
-        days = days[: max(0, limit_days)]
-    total = sum(len(it["tracks"]) for d in days for it in d["items"])
-    return {"days": days, "tracks_total": total}
+        # limit_days — сколько последних дней показать; последние = самые новые
+        all_days = all_days[-max(0, limit_days) :]
+    total = sum(len(it["tracks"]) for d in all_days for it in d["items"])
+    return {"days": all_days, "tracks_total": total}
 
 
 # ============================================================
@@ -270,8 +277,8 @@ def history(limit_days: int = 14) -> dict:
 # ============================================================
 @app.get("/api/history-stats")
 def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
-    big_covers = bool(big)
     """Топы треков/исполнителей/альбомов по истории прослушиваний."""
+    big_covers = bool(big)
     cfg = load_config()
     if not cfg.token:
         raise HTTPException(status_code=401, detail="Нужна авторизация")
@@ -284,8 +291,12 @@ def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
         raise HTTPException(status_code=502, detail=str(e))
     days = history_tracks(tabs)
     _fill_history_titles(client, days)
+    try:
+        all_days = merge_history(days)
+    except OSError:
+        all_days = days
     period_days = {"today": 1, "7d": 7, "all": None}.get(period or "all")
-    stats = history_stats(days, period_days, big_covers=big_covers)
+    stats = history_stats(all_days, period_days, big_covers=big_covers)
     # названия и обложки альбомов для топа (если не пришли из истории)
     for alb in stats["top_albums"]:
         try:

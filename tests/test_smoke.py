@@ -218,6 +218,38 @@ def test_history_stats_tops():
     assert st0["tracks_total"] == 0 and st0["top_tracks"] == []
 
 
+def test_history_cache_merges_days(tmp_path):
+    from yambuddy.history_cache import load_history, merge_history
+
+    p = tmp_path / "history.json"
+
+    def day(date, tid):
+        return {
+            "date": date,
+            "items": [{"tracks": [{"id": tid, "album_id": 1, "title": f"T{tid}", "artists": "X"}]}],
+        }
+
+    # первый запрос: два дня
+    out = merge_history([day("2026-12-20", 1), day("2026-12-26", 2)], p)
+    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26"]
+    # следующий день: API отдаёт только 26 и 27 — день 20 остаётся в архиве
+    out = merge_history([day("2026-12-26", 2), day("2026-12-27", 3)], p)
+    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+    # старый ответ не удаляет более новый день
+    out = merge_history([day("2026-12-20", 1), day("2026-12-26", 2)], p)
+    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+    # день с новыми прослушиваниями обновляется
+    out = merge_history(
+        [{"date": "2026-12-27", "items": [{"tracks": [
+            {"id": 3, "album_id": 1, "title": "T3", "artists": "X"},
+            {"id": 4, "album_id": 1, "title": "T4", "artists": "X"},
+        ]}]}],
+        p,
+    )
+    assert len(out[-1]["items"][0]["tracks"]) == 2
+    assert [d["date"] for d in load_history(p)] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+
+
 def test_clear_playlist_diff_shape():
     # diff на очистку: delete по индексам [from, to)
     from yambuddy.ym import YMClient
