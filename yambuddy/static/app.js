@@ -64,6 +64,18 @@ async function loadConfig() {
   $("#auth-badge").style.display = data.have_token ? "inline" : "none";
   // иконка состояния во вкладке «Настройки»
   $("#auth-state-icon").textContent = data.have_token ? "✅" : "⚠️";
+  // вид статистики по умолчанию из конфига (переживает перезапуск)
+  const sd = data.config && data.config.stats_default;
+  if (["compact", "extended", "large"].includes(sd)) {
+    statsDefaultView = sd;
+  } else {
+    let legacy = null;
+    try { legacy = localStorage.getItem(STATS_DEFAULT_KEY); } catch (_) {}
+    if (["compact", "extended", "large"].includes(legacy)) statsDefaultView = legacy;
+  }
+  loadStatsDefault();
+  syncStatsDefaultBtns();
+  if (!statsData) syncStatsView();
   return data;
 }
 
@@ -133,6 +145,7 @@ $("#btn-auth-logout").addEventListener("click", async () => {
   $("#history-playlist").innerHTML = "";
   renderPlaylistPreview({ title: null, tracks: [] });
   $("#stats-box").innerHTML = "";
+  statsData = null; // при повторном входе статистика загрузится заново
   await loadConfig();
 });
 
@@ -682,20 +695,20 @@ let statsLarge = false; // крупные значки (только в extended
 let statsData = null;
 let statsLoading = false;
 
-// настройка по умолчанию: compact | extended | large (сохраняется в localStorage)
+// настройка по умолчанию: compact | extended | large
+// хранится в конфиге (stats_default), чтоб переживать перезапуск приложения;
+// старый ключ localStorage подхватываем как запасной вариант
 const STATS_DEFAULT_KEY = "yambuddy.statsDefault";
+let statsDefaultView = "extended";
 function loadStatsDefault() {
-  let v = null;
-  try { v = localStorage.getItem(STATS_DEFAULT_KEY); } catch (_) {}
+  const v = statsDefaultView;
   if (v === "compact") { statsMode = "compact"; statsLarge = false; }
   else if (v === "large") { statsMode = "extended"; statsLarge = true; }
   else { statsMode = "extended"; statsLarge = false; }
 }
 function syncStatsDefaultBtns() {
-  const cur = statsMode === "compact" ? "compact" : statsLarge ? "large" : "extended";
-  $$(".stats-default").forEach((b) =>
-    b.classList.toggle("active", b.dataset.statsDefault === cur)
-  );
+  const sel = $("#stats-default-view");
+  if (sel) sel.value = statsDefaultView;
 }
 loadStatsDefault();
 
@@ -818,11 +831,12 @@ function renderStats(data) {
   box.appendChild(cols);
 }
 
-function syncStatsModeBtns() {
-  const compact = statsMode === "compact";
-  $("#btn-stats-compact").classList.toggle("active", compact);
-  $("#btn-stats-small").classList.toggle("active", !compact && !statsLarge);
-  $("#btn-stats-large").classList.toggle("active", !compact && statsLarge);
+function statsViewValue() {
+  return statsMode === "compact" ? "compact" : statsLarge ? "large" : "extended";
+}
+function syncStatsView() {
+  const sel = $("#stats-view");
+  if (sel) sel.value = statsViewValue();
 }
 let statsReloadPending = false;
 async function loadStats() {
@@ -835,7 +849,7 @@ async function loadStats() {
   const box = $("#stats-box");
   box.innerHTML = '<p class="hint">Считаю статистику...</p>';
   $$(".stats-period").forEach((b) => b.classList.toggle("active", b.dataset.period === statsPeriod));
-  syncStatsModeBtns();
+  syncStatsView();
   syncStatsDefaultBtns();
   try {
     const data = await api(
@@ -868,48 +882,40 @@ $$(".stats-period").forEach((b) => {
     loadStats();
   });
 });
-function setStatsView(view) {
-  // view: compact | small | large
+// Выпадающий список на вкладке «Статистика» — временное переключение;
+// настройка по умолчанию в «Настройках» не меняется.
+function applyStatsView(view) {
+  // view: compact | extended | large
+  const prevLarge = statsMode === "extended" && statsLarge;
   statsMode = view === "compact" ? "compact" : "extended";
   statsLarge = view === "large";
-  syncStatsModeBtns();
-}
-// Кнопки на вкладке «Статистика» — временное переключение; настройка
-// по умолчанию в «Настройках» не меняется.
-$("#btn-stats-compact").addEventListener("click", () => {
-  if (statsMode === "compact") return;
-  setStatsView("compact");
-  // перерисовываем из уже загруженных данных, без повторного запроса
-  if (statsData) renderStats(statsData);
-});
-function applySizeView(view) {
-  // small/large: обложки нужного размера приходят с сервера — перезапрашиваем
-  const wasCompact = statsMode === "compact";
-  const changed = wasCompact || statsLarge !== (view === "large");
-  setStatsView(view);
-  if (changed) {
+  syncStatsView();
+  if (prevLarge !== (statsMode === "extended" && statsLarge)) {
+    // обложки другого размера приходят с сервера — перезапрашиваем
     statsData = null;
     loadStats();
   } else if (statsData) {
+    // компактный <-> мелкие: перерисовываем без запроса
     renderStats(statsData);
   }
 }
-$("#btn-stats-small").addEventListener("click", () => {
-  applySizeView("small");
+$("#stats-view").addEventListener("change", (e) => applyStatsView(e.target.value));
+$("#stats-default-view").addEventListener("change", async (e) => {
+  const v = e.target.value;
+  statsDefaultView = v;
+  try { localStorage.setItem(STATS_DEFAULT_KEY, v); } catch (_) {}
+  loadStatsDefault();
+  syncStatsDefaultBtns();
+  try {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ stats_default: v }) });
+  } catch (err) {
+    log("Настройки: " + err.message);
+  }
+  // если статистика уже открыта — сразу применяем новый вид по умолчанию
+  if (statsData) applyStatsView(statsDefaultView);
+  else syncStatsView();
 });
-$("#btn-stats-large").addEventListener("click", () => {
-  applySizeView("large");
-});
-$$(".stats-default").forEach((b) => {
-  b.addEventListener("click", () => {
-    const v = b.dataset.statsDefault;
-    try { localStorage.setItem(STATS_DEFAULT_KEY, v); } catch (_) {}
-    loadStatsDefault();
-    syncStatsDefaultBtns();
-    syncStatsModeBtns();
-  });
-});
-syncStatsModeBtns();
+syncStatsView();
 syncStatsDefaultBtns();
 
 // ---------------------------------------------------------------- init

@@ -40,7 +40,7 @@ def _load(path: Path) -> dict[str, dict]:
 
 def _save(path: Path, days: dict[str, dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    ordered = [days[k] for k in sorted(days)]
+    ordered = [days[k] for k in sorted(days, reverse=True)]
     path.write_text(
         json.dumps({"days": ordered}, ensure_ascii=False), encoding="utf-8"
     )
@@ -62,10 +62,10 @@ def _fingerprint(day: dict) -> list:
 
 
 def load_history(path: Path | None = None) -> list[dict]:
-    """Все сохранённые дни, по возрастанию даты."""
+    """Все сохранённые дни, сначала новые (как отдаёт API)."""
     p = Path(path) if path else default_history_path()
     days = _load(p)
-    return [days[k] for k in sorted(days)]
+    return [days[k] for k in sorted(days, reverse=True)]
 
 
 def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
@@ -90,4 +90,4 @@ def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
             changed = True
     if changed or not p.exists():
         _save(p, days)
-    return [days[k] for k in sorted(days)]
+    return [days[k] for k in sorted(days, reverse=True)]

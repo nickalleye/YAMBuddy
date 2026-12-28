@@ -47,6 +47,10 @@ class ConfigPayload(BaseModel):
     uid: str = ""
 
 
+class SettingsPayload(BaseModel):
+    stats_default: str = ""  # compact | extended | large
+
+
 class AddPayload(BaseModel):
     album: str = ""
     album_id: int | None = None
@@ -85,7 +89,7 @@ def _client_from_config() -> YMClient:
 def get_config() -> dict:
     cfg = load_config()
     return {
-        "config": {"token": cfg.token, "uid": cfg.uid},
+        "config": {"token": cfg.token, "uid": cfg.uid, "stats_default": cfg.stats_default},
         "have_token": bool(cfg.token),
         "path": cfg.path,
     }
@@ -98,6 +102,15 @@ def put_config(payload: ConfigPayload) -> dict:
     cfg.uid = payload.uid
     p = save_config(cfg)
     return {"saved": True, "path": str(p)}
+
+
+@app.put("/api/settings")
+def put_settings(payload: SettingsPayload) -> dict:
+    cfg = load_config()
+    v = payload.stats_default if payload.stats_default in ("compact", "extended", "large") else ""
+    cfg.stats_default = v
+    p = save_config(cfg)
+    return {"saved": True, "stats_default": cfg.stats_default, "path": str(p)}
 
 
 # ============================================================
@@ -266,8 +279,8 @@ def history(limit_days: int = 14) -> dict:
         # архив недоступен для записи — просто отдаём свежие дни
         all_days = days
     if limit_days:
-        # limit_days — сколько последних дней показать; последние = самые новые
-        all_days = all_days[-max(0, limit_days) :]
+        # limit_days — сколько последних дней показать; история идёт от новых к старым
+        all_days = all_days[: max(0, limit_days)]
     total = sum(len(it["tracks"]) for d in all_days for it in d["items"])
     return {"days": all_days, "tracks_total": total}
 

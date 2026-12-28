@@ -17,6 +17,7 @@ APP_NAME = "yambuddy"
 class Config:
     token: str = ""
     uid: str = ""
+    stats_default: str = ""  # compact | extended | large (пусто = по умолчанию)
     path: str = ""
 
     def to_dict(self) -> dict:
@@ -25,10 +26,11 @@ class Config:
         return d
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Config":
+    def from_dict(cls, data: dict) -> Config:
         return cls(
             token=str(data.get("token") or ""),
             uid=str(data.get("uid") or ""),
+            stats_default=str(data.get("stats_default") or ""),
         )
 
 

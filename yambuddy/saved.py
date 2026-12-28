@@ -59,12 +59,23 @@ def list_saved(path: Path | None = None) -> list[dict]:
     return _sorted(_load_raw(p))
 
 
+def _album_id(item: dict) -> int:
+    raw = item.get("id")
+    try:
+        return int(raw) if isinstance(raw, (int, str)) else 0
+    except ValueError:
+        return 0
+
+
 def save_album(album: dict, path: Path | None = None) -> list[dict]:
     """Добавляет или обновляет альбом в кэше. Возвращает новый список."""
     p = Path(path) if path else default_saved_path()
     items = _load_raw(p)
-    aid = int(album["id"])
-    existing = next((x for x in items if int(x.get("id")) == aid), None)
+    raw_id = album.get("id")
+    if not isinstance(raw_id, (int, str)):
+        raise TypeError("У альбома нет id")
+    aid = int(raw_id)
+    existing = next((x for x in items if _album_id(x) == aid), None)
     record = {
         "id": aid,
         "title": album.get("title") or "",
@@ -83,6 +94,6 @@ def save_album(album: dict, path: Path | None = None) -> list[dict]:
 
 def remove_album(album_id: int, path: Path | None = None) -> list[dict]:
     p = Path(path) if path else default_saved_path()
-    items = [x for x in _load_raw(p) if int(x.get("id")) != int(album_id)]
+    items = [x for x in _load_raw(p) if _album_id(x) != int(album_id)]
     _save_raw(p, items)
     return _sorted(items)

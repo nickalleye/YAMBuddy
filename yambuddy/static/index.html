@@ -72,11 +72,13 @@
         <span class="refresh-wrap">
           <button id="btn-stats-load" class="secondary refresh-btn" title="Обновить статистику">⟳</button>
         </span>
-        <span class="stats-mode-switch">
-          <button class="secondary stats-compact" id="btn-stats-compact" title="Скрыть обложки">Компактный вид</button>
-          <button class="secondary stats-small" id="btn-stats-small" title="Обложки обычного размера">Мелкие значки</button>
-          <button class="secondary stats-large" id="btn-stats-large" title="Увеличить обложки">Крупные значки</button>
-        </span>
+        <label class="stats-mode-switch" title="Как показывать списки">
+          <select id="stats-view">
+            <option value="compact">Компактный вид</option>
+            <option value="extended" selected>Мелкие значки</option>
+            <option value="large">Крупные значки</option>
+          </select>
+        </label>
       </div>
       <div id="stats-box"></div>
     </section>
@@ -86,14 +88,18 @@
       <h2>Настройки</h2>
 
       <h3>Отображение статистики по умолчанию</h3>
-      <p class="hint">
-        Как показывать списки на вкладке «Статистика» при открытии. Кнопки на самой
-        вкладке можно переключать отдельно.
-      </p>
-      <div class="row" id="stats-default-row">
-        <button class="secondary stats-default" data-stats-default="compact">Компактный</button>
-        <button class="secondary stats-default" data-stats-default="extended">Мелкие значки</button>
-        <button class="secondary stats-default" data-stats-default="large">Крупные значки</button>
+      <div class="settings-row">
+        <p class="hint">
+          Как показывать списки на вкладке «Статистика» при открытии. Выбор на самой
+          вкладке можно переключать отдельно.
+        </p>
+        <label class="stats-mode-switch" title="Как показывать списки при открытии">
+          <select id="stats-default-view">
+            <option value="compact">Компактный вид</option>
+            <option value="extended" selected>Мелкие значки</option>
+            <option value="large">Крупные значки</option>
+          </select>
+        </label>
       </div>
 
       <h3>Подключение к Яндекс Музыке</h3>

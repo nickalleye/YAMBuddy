@@ -221,8 +221,12 @@ a { color: var(--accent); }
 .stats-row .name { color: var(--text); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stats-row .sub { color: var(--muted); font-size: 12px; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stats-row .cnt { color: var(--accent); flex: 0 0 auto; font-size: 12px; }
-.stats-period.active, .stats-compact.active, .stats-small.active, .stats-large.active, .stats-default.active { border-color: var(--accent); color: var(--accent); }
-.stats-mode-switch { display: inline-flex; gap: 8px; margin-left: auto; }
+.stats-period.active, .stats-default.active { border-color: var(--accent); color: var(--accent); }
+.stats-mode-switch { display: inline-flex; margin-left: auto; }
+.stats-mode-switch select { height: 34px; padding-top: 0; padding-bottom: 0; cursor: pointer; }
+.settings-row { display: flex; align-items: center; gap: 16px; }
+.settings-row .hint { flex: 1 1 auto; min-width: 0; margin: 0; }
+.settings-row .stats-mode-switch { flex: 0 0 auto; }
 .refresh-wrap { display: inline-flex; align-self: stretch; }
 .refresh-btn {
   padding: 0;

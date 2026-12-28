@@ -231,13 +231,13 @@ def test_history_cache_merges_days(tmp_path):
 
     # первый запрос: два дня
     out = merge_history([day("2026-12-20", 1), day("2026-12-26", 2)], p)
-    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26"]
+    assert [d["date"] for d in out] == ["2026-12-26", "2026-12-20"]
     # следующий день: API отдаёт только 26 и 27 — день 20 остаётся в архиве
     out = merge_history([day("2026-12-26", 2), day("2026-12-27", 3)], p)
-    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+    assert [d["date"] for d in out] == ["2026-12-27", "2026-12-26", "2026-12-20"]
     # старый ответ не удаляет более новый день
     out = merge_history([day("2026-12-20", 1), day("2026-12-26", 2)], p)
-    assert [d["date"] for d in out] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+    assert [d["date"] for d in out] == ["2026-12-27", "2026-12-26", "2026-12-20"]
     # день с новыми прослушиваниями обновляется
     out = merge_history(
         [{"date": "2026-12-27", "items": [{"tracks": [
@@ -246,8 +246,8 @@ def test_history_cache_merges_days(tmp_path):
         ]}]}],
         p,
     )
-    assert len(out[-1]["items"][0]["tracks"]) == 2
-    assert [d["date"] for d in load_history(p)] == ["2026-12-20", "2026-12-26", "2026-12-27"]
+    assert len(out[0]["items"][0]["tracks"]) == 2
+    assert [d["date"] for d in load_history(p)] == ["2026-12-27", "2026-12-26", "2026-12-20"]
 
 
 def test_clear_playlist_diff_shape():
@@ -291,3 +291,20 @@ def test_playlist_existing_keys_nested():
         ]
     }
     assert playlist_existing_keys(pl) == {(157796096, 44758773), (155225617, 43722223)}
+
+
+def test_config_stats_default_roundtrip(tmp_path):
+    from yambuddy.config import Config, load_config, save_config
+
+    p = tmp_path / "config.json"
+    cfg = load_config(p)
+    assert cfg.stats_default == ""
+    cfg.token = "tok"
+    cfg.stats_default = "large"
+    save_config(cfg, p)
+    again = load_config(p)
+    assert again.token == "tok" and again.stats_default == "large"
+    # старый конфиг без поля — не падает
+    p.write_text('{"token": "t"}', encoding="utf-8")
+    assert load_config(p).stats_default == ""
+    assert Config.from_dict({}).stats_default == ""
