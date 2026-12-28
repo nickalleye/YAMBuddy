@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 _HISTORY_FILENAME = "history.json"
+_BACKUP_FILENAME = "history.backup.json"
 
 
 def default_history_path() -> Path:
@@ -20,8 +22,35 @@ def default_history_path() -> Path:
     return default_config_path().parent / _HISTORY_FILENAME
 
 
+def _exe_dir() -> Path | None:
+    """Каталог рядом с exe (PyInstaller) или None, если запущено из исходников."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return Path(sys.executable).resolve().parent
+
+
+def default_backup_dir() -> Path | None:
+    """Куда класть резервную копию: рядом с exe (Windows), иначе None."""
+    d = _exe_dir()
+    return d / _BACKUP_FILENAME if d else None
+
+
 def _load(path: Path) -> dict[str, dict]:
-    """Архив: {date: day}, где day — элемент результата history_tracks()."""
+    """Архив: {date: day}, где day — элемент результата history_tracks().
+
+    Если основной файл не читается, пробуем резервную копию рядом с exe —
+    так история восстанавливается после сноса системы.
+    """
+    days = _load_file(path)
+    if days:
+        return days
+    backup = default_backup_dir()
+    if backup is None or backup == path:
+        return {}
+    return _load_file(backup)
+
+
+def _load_file(path: Path) -> dict[str, dict]:
     if not path.exists():
         return {}
     try:
@@ -38,7 +67,7 @@ def _load(path: Path) -> dict[str, dict]:
     return out
 
 
-def _save(path: Path, days: dict[str, dict]) -> Path:
+def _write_file(path: Path, days: dict[str, dict]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = [days[k] for k in sorted(days, reverse=True)]
     path.write_text(
@@ -50,6 +79,30 @@ def _save(path: Path, days: dict[str, dict]) -> Path:
         except OSError:
             pass
     return path
+
+
+def _save(path: Path, days: dict[str, dict]) -> Path:
+    return _write_file(path, days)
+
+
+def _save_backup(days: dict[str, dict]) -> None:
+    """Резервная копия рядом с exe — на случай сноса системы.
+
+    Ошибка записи (папка только для чтения, нет прав) не должна ломать историю.
+    """
+    backup = default_backup_dir()
+    if backup is None or not days:
+        return
+    try:
+        _write_file(backup, days)
+    except OSError:
+        pass
+
+
+def _backup_if_missing(days: dict[str, dict]) -> None:
+    backup = default_backup_dir()
+    if backup is not None and not backup.exists():
+        _save_backup(days)
 
 
 def _fingerprint(day: dict) -> list:
@@ -90,4 +143,8 @@ def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
             changed = True
     if changed or not p.exists():
         _save(p, days)
+        _save_backup(days)
+    else:
+        # архив есть, но копии рядом с exe может не быть — создаём при первом же запросе
+        _backup_if_missing(days)
     return [days[k] for k in sorted(days, reverse=True)]

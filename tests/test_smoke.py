@@ -308,3 +308,34 @@ def test_config_stats_default_roundtrip(tmp_path):
     p.write_text('{"token": "t"}', encoding="utf-8")
     assert load_config(p).stats_default == ""
     assert Config.from_dict({}).stats_default == ""
+
+
+def test_history_backup_restores_when_main_file_lost(tmp_path, monkeypatch):
+    from yambuddy import history_cache
+
+    main_file = tmp_path / "cfg" / "history.json"
+    backup_file = tmp_path / "exe" / "history.backup.json"
+    monkeypatch.setattr(history_cache, "default_backup_dir", lambda: backup_file)
+
+    def day(date, tid):
+        return {"date": date, "items": [{"tracks": [{"id": tid, "album_id": 1, "title": f"T{tid}", "artists": "X"}]}]}
+
+    out = history_cache.merge_history([day("2026-12-20", 1)], main_file)
+    assert [d["date"] for d in out] == ["2026-12-20"]
+    assert backup_file.exists()
+
+    # основной файл снесён (переустановка/снос системы) — читается бэкап
+    main_file.unlink()
+    restored = history_cache.load_history(main_file)
+    assert [d["date"] for d in restored] == ["2026-12-20"]
+
+    # новый день дописывается к восстановленной истории и снова бэкапится
+    out = history_cache.merge_history([day("2026-12-21", 2)], main_file)
+    assert [d["date"] for d in out] == ["2026-12-21", "2026-12-20"]
+    assert "2026-12-21" in backup_file.read_text(encoding="utf-8")
+
+    # при запуске из исходников бэкап не создаётся
+    monkeypatch.setattr(history_cache, "default_backup_dir", lambda: None)
+    other = tmp_path / "src" / "history.json"
+    history_cache.merge_history([day("2026-12-22", 3)], other)
+    assert not (tmp_path / "src" / "history.backup.json").exists()
