@@ -65,6 +65,9 @@ async function loadConfig() {
   // иконка состояния во вкладке «Настройки»
   $("#auth-state-icon").textContent = data.have_token ? "✅" : "⚠️";
   // вид статистики по умолчанию из конфига (переживает перезапуск)
+  // пометка доп. треков (по умолчанию — включена)
+  showExtraMarks = !data.config || data.config.show_extra !== false;
+  syncShowExtra();
   const sd = data.config && data.config.stats_default;
   if (["compact", "extended", "large"].includes(sd)) {
     statsDefaultView = sd;
@@ -150,15 +153,31 @@ $("#btn-auth-logout").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------- playlists
+// название выбранного плейлиста для кнопки «Добавить в плейлист»
+function playlistTitle() {
+  const sel = $("#playlist");
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || !sel.value) return "";
+  return (opt.textContent || "").replace(/\s*\(\d+\s*тр\.\)$/, "").trim();
+}
+
+function syncAddButton() {
+  const btn = $("#btn-add");
+  if (!btn) return;
+  const t = playlistTitle();
+  btn.textContent = t ? `Добавить в «${t}»` : "Добавить в плейлист";
+}
+
 async function loadPlaylists() {
   const sel = $("#playlist");
+  const prev = sel.value; // выбранный плейлист, чтобы не скидывать на первый
   try {
     const data = await api("/api/playlists");
     sel.innerHTML = "";
     (data.playlists || []).forEach((p) => {
       const opt = document.createElement("option");
       opt.value = p.kind;
-      opt.textContent = `${p.title} (${p.track_count ?? "?"} трек.)`;
+      opt.textContent = `${p.title} (${p.track_count ?? "?"} тр.)`;
       sel.appendChild(opt);
     });
     if (!data.playlists || !data.playlists.length) {
@@ -167,13 +186,17 @@ async function loadPlaylists() {
       opt.textContent = "— нет плейлистов —";
       sel.appendChild(opt);
     }
+    // возвращаем прежний выбор, если такой плейлист ещё есть
+    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
   } catch (e) {
     log("Плейлисты: " + e.message);
     if (/авториз|401|unauthorized/i.test(e.message)) updateAuthWarning(false);
   }
+  syncAddButton();
 }
 
-$("#btn-refresh").addEventListener("click", () => {
+
+$("#btn-playlist-refresh").addEventListener("click", () => {
   loadPlaylists();
   loadPlaylistPreview();
 });
@@ -192,7 +215,7 @@ function renderPlaylistPreview(data) {
   const list = $("#pl-preview-list");
   const tracks = (data && data.tracks) || [];
   $("#pl-preview-title").textContent = data && data.title ? `Плейлист «${data.title}»` : "Треки выбранного плейлиста";
-  $("#pl-preview-count").textContent = tracks.length ? `${tracks.length} трек.` : "пусто";
+  $("#pl-preview-count").textContent = tracks.length ? `${tracks.length} тр.` : "пусто";
   list.innerHTML = "";
   if (!tracks.length) {
     const hint = document.createElement("p");
@@ -250,7 +273,11 @@ async function loadPlaylistPreview() {
   }
 }
 
-$("#playlist").addEventListener("change", loadPlaylistPreview);
+
+$("#playlist").addEventListener("change", () => {
+  syncAddButton();
+  loadPlaylistPreview();
+});
 $("#btn-pl-refresh").addEventListener("click", (e) => {
   e.preventDefault();
   e.stopPropagation();
@@ -260,47 +287,68 @@ $("#btn-pl-refresh").addEventListener("click", (e) => {
 // ---------------------------------------------------------------- saved albums
 let savedAlbums = [];
 
-function renderSaved(selectId) {
-  const sel = $("#saved");
+// сохранённые альбомы: сворачиваемый блок, у каждой строки своя кнопка удаления
+function renderSaved() {
+  const box = $("#saved-list");
+  const count = $("#saved-count");
+  if (!box) return;
+  box.innerHTML = "";
   const q = ($("#saved-filter").value || "").trim().toLowerCase();
   const albums = q
     ? savedAlbums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q))
     : savedAlbums;
-  sel.innerHTML = "";
+  if (count) count.textContent = savedAlbums.length ? `${savedAlbums.length} шт.` : "";
   if (!albums.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = savedAlbums.length ? "— ничего не найдено —" : "— пока пусто, сохраните альбом —";
-    sel.appendChild(opt);
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = savedAlbums.length ? "Ничего не найдено" : "Пока пусто — сохраните альбом";
+    box.appendChild(hint);
     return;
   }
   albums.forEach((a) => {
-    const opt = document.createElement("option");
-    opt.value = a.id;
-    opt.textContent = `${a.title || "?"} — ${a.artists || "?"}${a.year ? " (" + a.year + ")" : ""} · id ${a.id}`;
-    sel.appendChild(opt);
+    const item = document.createElement("div");
+    item.className = "item saved-item";
+    item.dataset.id = a.id;
+    const label = document.createElement("span");
+    label.className = "saved-title";
+    label.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""}${a.year ? " · " + a.year : ""} · id ${a.id}</span>`;
+    label.addEventListener("click", () => {
+      $("#album").value = a.id;
+      loadAlbumTracks();
+    });
+    item.appendChild(label);
+    const del = document.createElement("button");
+    del.className = "secondary saved-del";
+    del.type = "button";
+    del.title = "Удалить из кэша";
+    del.textContent = "✕";
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try {
+        const data = await api("/api/saved/" + encodeURIComponent(a.id), { method: "DELETE" });
+        savedAlbums = data.albums || [];
+        renderSaved();
+        log(`Альбом удалён из кэша: ${a.title} (${a.artists})`);
+      } catch (err) {
+        log("Удалить из кэша: " + err.message);
+      }
+    });
+    item.appendChild(del);
+    box.appendChild(item);
   });
-  if (selectId != null) sel.value = String(selectId);
 }
 
-async function loadSaved(selectId) {
+async function loadSaved() {
   try {
     const data = await api("/api/saved");
     savedAlbums = data.albums || [];
-    renderSaved(selectId);
+    renderSaved();
   } catch (e) {
     log("Кэш альбомов: " + e.message);
   }
 }
 
 $("#saved-filter").addEventListener("input", () => renderSaved());
-
-$("#saved").addEventListener("change", () => {
-  const v = $("#saved").value;
-  if (!v) return;
-  $("#album").value = v;
-  loadAlbumTracks();
-});
 
 $("#btn-save-album").addEventListener("click", async () => {
   const id = parseAlbumInput();
@@ -309,24 +357,85 @@ $("#btn-save-album").addEventListener("click", async () => {
     const data = await api("/api/saved", { method: "POST", body: JSON.stringify({ album: id }) });
     savedAlbums = data.albums || savedAlbums;
     $("#saved-filter").value = "";
-    renderSaved(data.album.id);
+    renderSaved();
+    $("#saved-box").open = true;
     log(`Альбом сохранён в кэш: ${data.album.title} (${data.album.artists})`);
   } catch (e) {
     log("Сохранить: " + e.message);
   }
 });
 
-$("#btn-saved-delete").addEventListener("click", async () => {
-  const v = $("#saved").value;
-  if (!v) return;
-  try {
-    const data = await api("/api/saved/" + encodeURIComponent(v), { method: "DELETE" });
-    savedAlbums = data.albums || [];
-    renderSaved();
-    log("Альбом удалён из кэша");
-  } catch (e) {
-    log("Удалить из кэша: " + e.message);
+// ---------------------------------------------------------------- liked albums
+let likedAlbums = [];
+let likedLoading = false;
+
+function markSelectedAlbum(container, id) {
+  if (!container) return;
+  container.querySelectorAll(".item").forEach((el) => {
+    el.classList.toggle("selected", String(el.dataset.id) === String(id));
+  });
+}
+
+// при выборе альбома подсвечиваем его во всех списках (лайки, поиск)
+function selectAlbum(a, closeSearch) {
+  $("#album").value = a.id;
+  markSelectedAlbum($("#liked-results"), a.id);
+  markSelectedAlbum($("#search-results"), a.id);
+  if (closeSearch) $("#search-results").innerHTML = "";
+  loadAlbumTracks();
+}
+
+function renderLiked() {
+  const box = $("#liked-results");
+  box.innerHTML = "";
+  const q = ($("#liked-filter").value || "").trim().toLowerCase();
+  const albums = q
+    ? likedAlbums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q))
+    : likedAlbums;
+  albums.forEach((a) => {
+    const item = document.createElement("div");
+    item.className = "item";
+    item.dataset.id = a.id;
+    item.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""} · ${a.year || ""} · ${a.track_count || "?"} тр. · id ${a.id}</span>`;
+    item.addEventListener("click", () => selectAlbum(a));
+    box.appendChild(item);
+  });
+  const cur = ($("#album").value || "").trim();
+  if (cur) markSelectedAlbum(box, cur);
+  if (q && !albums.length) {
+    box.innerHTML = '<p class="hint">Ничего не найдено</p>';
   }
+  const count = $("#liked-count");
+  if (count) count.textContent = likedAlbums.length ? `${likedAlbums.length} шт.` : "";
+}
+
+async function loadLiked() {
+  const box = $("#liked-results");
+  if (likedLoading) return;
+  likedLoading = true;
+  box.innerHTML = '<p class="hint">Загружаю любимые альбомы...</p>';
+  try {
+    const data = await api("/api/liked-albums");
+    likedAlbums = data.albums || [];
+    renderLiked();
+    log(`Любимые альбомы: ${likedAlbums.length}`);
+  } catch (e) {
+    box.innerHTML = "";
+    log("Любимые альбомы: " + e.message);
+  } finally {
+    likedLoading = false;
+  }
+}
+
+$("#btn-liked-load").addEventListener("click", (e) => {
+  e.preventDefault(); // не сворачивать/разворачивать details по клику на кнопке
+  e.stopPropagation();
+  loadLiked();
+});
+$("#liked-filter").addEventListener("input", () => renderLiked());
+// список грузим только когда пользователь раскрыл блок вручную
+$("#liked-box").addEventListener("toggle", () => {
+  if ($("#liked-box").open && !likedAlbums.length) loadLiked();
 });
 
 // ---------------------------------------------------------------- search
@@ -348,12 +457,9 @@ async function doSearch() {
     (data.albums || []).forEach((a) => {
       const item = document.createElement("div");
       item.className = "item";
-      item.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""} · ${a.year || ""} · ${a.track_count || "?"} трек. · id ${a.id}</span>`;
-      item.addEventListener("click", () => {
-        $("#album").value = a.id;
-        box.innerHTML = "";
-        loadAlbumTracks();
-      });
+      item.dataset.id = a.id;
+      item.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""} · ${a.year || ""} · ${a.track_count || "?"} тр. · id ${a.id}</span>`;
+      item.addEventListener("click", () => selectAlbum(a, true));
       box.appendChild(item);
     });
     if (!data.albums || !data.albums.length) log("Ничего не найдено");
@@ -364,6 +470,23 @@ async function doSearch() {
 
 // ---------------------------------------------------------------- tracks
 let albumTracks = [];
+// помечать ли доп. треки: бейдж «доп.» и снятая галочка (настройка в конфиге)
+let showExtraMarks = true;
+
+function syncShowExtra() {
+  const sel = $("#show-extra");
+  if (sel) sel.value = showExtraMarks ? "1" : "0";
+}
+
+$("#show-extra").addEventListener("change", async (e) => {
+  showExtraMarks = e.target.value === "1";
+  if (albumTracks.length) renderTracks(albumTracks);
+  try {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ show_extra: showExtraMarks }) });
+  } catch (err) {
+    log("Настройки: " + err.message);
+  }
+});
 
 function parseAlbumInput() {
   const v = $("#album").value.trim();
@@ -399,12 +522,13 @@ function renderTracks(tracks) {
   box.style.display = "block";
   albumTracks.forEach((t) => {
     const row = document.createElement("label");
-    row.className = "track" + (t.extra ? " extra" : "") + (t.available === false ? " unavailable" : "");
+    const isExtra = !!t.extra && showExtraMarks;
+    row.className = "track" + (isExtra ? " extra" : "") + (t.available === false ? " unavailable" : "");
 
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.value = t.id;
-    cb.checked = !t.extra; // по умолчанию не берём live/demo/интро
+    cb.checked = !isExtra; // по умолчанию не берём доп. треки (если пометка включена)
     cb.addEventListener("change", updateTracksStatus);
     row.appendChild(cb);
 
@@ -424,7 +548,7 @@ function renderTracks(tracks) {
       ver.textContent = ` (${t.version})`;
       row.appendChild(ver);
     }
-    if (t.extra) {
+    if (isExtra) {
       const badge = document.createElement("span");
       badge.className = "badge";
       badge.textContent = "доп.";
@@ -444,7 +568,7 @@ async function loadAlbumTracks() {
     $("#tracks-title").textContent =
       `${data.album.title}${data.album.artists ? " — " + data.album.artists : ""} (${(data.tracks || []).length})`;
     renderTracks(data.tracks);
-    if (extra) log(`Доп. версии (live/demo/интро): ${extra} — галочки сняты, можно включить`);
+    if (extra && showExtraMarks) log(`Доп. версии (live/demo/интро): ${extra} — галочки сняты, можно включить`);
   } catch (e) {
     log("Треки: " + e.message);
   }
@@ -465,11 +589,18 @@ $("#btn-tracks-all").addEventListener("click", () => {
   updateTracksStatus();
 });
 
+$("#btn-tracks-clear").addEventListener("click", () => {
+  document.querySelectorAll("#tracks-list input[type=checkbox]").forEach((cb) => {
+    cb.checked = false;
+  });
+  updateTracksStatus();
+});
+
 $("#album").addEventListener("change", () => {
   if (parseAlbumInput()) loadAlbumTracks();
 });
 
-// ---------------------------------------------------------------- add / preview
+// ---------------------------------------------------------------- add
 function payload() {
   const p = {
     album: $("#album").value.trim(),
@@ -481,18 +612,6 @@ function payload() {
   return p;
 }
 
-$("#btn-go").addEventListener("click", async () => {
-  clearLog();
-  try {
-    const data = await api("/api/preview", { method: "POST", body: JSON.stringify(payload()) });
-    log(`Альбом: ${data.album.title} (${data.album.artists})`);
-    log(`Треков в альбоме: ${data.tracks_total}`);
-    log(`Будет добавлено: ${data.will_add}, пропущено: ${data.will_skip}`);
-    if (data.playlist_title) log(`Плейлист: ${data.playlist_title}`);
-  } catch (e) {
-    log("Ошибка: " + e.message);
-  }
-});
 
 $("#btn-clear").addEventListener("click", async () => {
   const sel = $("#playlist");
@@ -537,7 +656,7 @@ function fillPlaylistSelect(sel, data) {
   (data.playlists || []).forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.kind;
-    opt.textContent = `${p.title} (${p.track_count ?? "?"} трек.)`;
+    opt.textContent = `${p.title} (${p.track_count ?? "?"} тр.)`;
     sel.appendChild(opt);
   });
   if (!data.playlists || !data.playlists.length) {
@@ -586,7 +705,7 @@ function renderHistory(days) {
     const header = document.createElement("div");
     header.className = "day-header";
     const count = day.items.reduce((n, it) => n + it.tracks.length, 0);
-    header.innerHTML = `<b>${fmtDate(day.date)}</b> <span class="count">${count} трек.</span>`;
+    header.innerHTML = `<b>${fmtDate(day.date)}</b> <span class="count">${count} тр.</span>`;
     dayBox.appendChild(header);
     const itemsBox = document.createElement("div");
     itemsBox.className = "day-items";

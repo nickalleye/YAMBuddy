@@ -18,6 +18,7 @@ class Config:
     token: str = ""
     uid: str = ""
     stats_default: str = ""  # compact | extended | large (пусто = по умолчанию)
+    show_extra: bool = True  # помечать доп. треки (бейдж «доп.» и снятая галочка)
     path: str = ""
 
     def to_dict(self) -> dict:
@@ -31,6 +32,7 @@ class Config:
             token=str(data.get("token") or ""),
             uid=str(data.get("uid") or ""),
             stats_default=str(data.get("stats_default") or ""),
+            show_extra=bool(data.get("show_extra", True)),
         )
 
 

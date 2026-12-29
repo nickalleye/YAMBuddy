@@ -143,6 +143,37 @@ class YMClient:
             raise YMError(f"Альбом {album_id} не найден")
         return result
 
+    def liked_album_ids(self) -> list[dict]:
+        """Альбомы, отмеченные лайком: [{id, timestamp}, ...] (сначала новые)."""
+        if not self.uid:
+            self.fetch_uid()
+        data = self._request("GET", f"{API_BASE}/users/{self.uid}/likes/albums")
+        result = (data or {}).get("result") or []
+        if not isinstance(result, list):
+            return []
+        out = []
+        for x in result:
+            if isinstance(x, dict) and x.get("id") is not None:
+                out.append(x)
+        out.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+        return out
+
+    def albums_by_ids(self, album_ids: list[int]) -> list[dict]:
+        """Пакетный запрос альбомов по ID (пачками по 50)."""
+        out: list[dict] = []
+        for i in range(0, len(album_ids), 50):
+            chunk = album_ids[i : i + 50]
+            data = self._request(
+                "GET",
+                f"{API_BASE}/albums",
+                auth=False,
+                params={"album-ids": ",".join(str(a) for a in chunk)},
+            )
+            res = (data or {}).get("result") or []
+            if isinstance(res, list):
+                out.extend(x for x in res if isinstance(x, dict))
+        return out
+
     # ------------------------------------------------------------ История
     def music_history(self, full_models_count: int = 0) -> list[dict]:
         """История прослушивания: список дней ('historyTabs')."""
@@ -250,24 +281,6 @@ def album_track_ids(album: dict) -> list[tuple[int, int]]:
     return out
 
 
-# Признаки "дополнительных" версий: живые выступления, демо, ремиксы,
-# акустика, инструменталы, интро/интерлюдии и т.п.
-# Слова вроде "version"/"edit"/"mix" намеренно не входят: "Album Version" — обычный трек.
-_EXTRA_VERSION_RE = re.compile(
-    r"\b(live|demo|remix|remixed|acoustic|instrumental|karaoke|a cappella|extended|интро|ремикс|демо)\b",
-    re.IGNORECASE,
-)
-_EXTRA_TITLE_RE = re.compile(
-    r"\b(live|demo|remix|remixed|acoustic|instrumental|karaoke|extended|интро|интерлюдия|инструментал|ремикс|акустик[а-я]*|демо)\b"
-    r"|\b(?:intro|interlude)\b",
-    re.IGNORECASE,
-)
-
-# Пометка в скобках в самом названии: "Song (Abbey Road Version)",
-# "Song (Live at Wembley)", "Song (Mono Mix)" и т.п. Считаем доп. версией,
-# если вся пометка не является нейтральной (см. _VERSION_NEUTRAL_RE).
-_TITLE_VERSION_RE = re.compile(r"[([{]([^)\]}]+)[)\]}]")
-
 # Нейтральные обозначения версии: это не доп. версия, а обычный трек.
 _VERSION_NEUTRAL_RE = re.compile(
     r"(album\s+version|original\s+version|original|single\s+version|single|"
@@ -275,29 +288,19 @@ _VERSION_NEUTRAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 def track_is_extra(track: dict) -> bool:
-    """Похоже ли трек на доп. версию.
+    """Доп. трек по разметке Яндекса: только служебные поля, без разбора названия.
 
-    В Яндексе любая альтернативная версия (live/demo/ремикс/акустика/мономикс/
-    ремастер/«Early Version of ...»/«Pre-LP Audition Tape» и т.п.) приходит
-    с непустым полем `version` (или пометкой в скобках в названии), поэтому
-    считаем доп. любой трек с заполненной version. Исключение — нейтральные
-    обозначения вроде «Album Version», «Original», «Single».
+    Признаки: `type != "music"` (интро/комментарий), заполненное поле `version`
+    (кроме нейтральных «Album Version», «Original», «Single»). Текст в скобках
+    в названии ("Fuzzorgasm (Keep On Screaming)") и слова вроде "live" в самом
+    названии игнорируются — это авторские названия.
     """
     if (track.get("type") or "") == "comment":
         return True
     version = track.get("version")
     if isinstance(version, str) and version.strip() and not _VERSION_NEUTRAL_RE.fullmatch(version.strip()):
         return True
-    title = track.get("title") or ""
-    if _EXTRA_TITLE_RE.search(title):
-        return True
-    # любая пометка в скобках ("(Abbey Road Version)", "(Pre-LP Audition Tape)")
-    for m in _TITLE_VERSION_RE.finditer(title):
-        note = m.group(1).strip()
-        if note and not _VERSION_NEUTRAL_RE.fullmatch(note):
-            return True
     return False
 
 

@@ -102,6 +102,20 @@
         </label>
       </div>
 
+      <h3>Доп. треки (бонусы, ремиксы, live и т.п.)</h3>
+      <div class="settings-row">
+        <p class="hint">
+          Помечать треки с пометкой версии из Яндекса: показывать бейдж «доп.»
+          и снимать их галочку по умолчанию.
+        </p>
+        <label class="stats-mode-switch" title="Помечать доп. треки">
+          <select id="show-extra">
+            <option value="1">Помечать</option>
+            <option value="0">Не помечать</option>
+          </select>
+        </label>
+      </div>
+
       <h3>Подключение к Яндекс Музыке</h3>
       <p class="hint">
         Нажмите «Войти» — появится код (8 символов) и ссылка <b>ya.ru/device</b>.
@@ -131,43 +145,36 @@
       <h2>Добавить альбом в плейлист</h2>
       <div class="grid2">
         <label>Альбом (ID или ссылка)
-          <input id="album" placeholder="32274221 или https://music.yandex.ru/album/..." />
+          <span class="album-row">
+            <input id="album" placeholder="32274221 или https://music.yandex.ru/album/..." />
+            <button id="btn-search" class="secondary" type="button">Найти альбом</button>
+          </span>
         </label>
-        <label>Плейлист
-          <select id="playlist"></select>
-        </label>
+        <span class="saved-actions">
+          <button id="btn-save-album" class="secondary" type="button" title="Запомнить альбом в локальном кэше">☆ Сохранить альбом</button>
+        </span>
       </div>
-      <div class="saved-row">
-        <label>Сохранённые альбомы
-          <input id="saved-filter" placeholder="поиск по кэшу..." />
-        </label>
-        <label>Выбрать
-          <select id="saved"></select>
-        </label>
-        <button id="btn-save-album" class="secondary" title="Запомнить альбом в локальном кэше">☆ Сохранить альбом</button>
-        <button id="btn-saved-delete" class="secondary" title="Удалить выбранный из кэша">✕</button>
-      </div>
-      <div class="checks">
-        <label><input id="skip_existing" type="checkbox" checked /> Не дублировать имеющиеся треки</label>
-        <label><input id="at_end" type="checkbox" checked /> Добавлять в конец</label>
-      </div>
-      <div class="row">
-        <button id="btn-search" class="secondary">Найти альбом</button>
-        <button id="btn-refresh" class="secondary">Обновить плейлисты</button>
-        <button id="btn-go">Проверить</button>
-        <button id="btn-add">Добавить в плейлист</button>
-        <button id="btn-clear" class="danger" title="Удалить все треки из выбранного плейлиста">Очистить плейлист</button>
-      </div>
-
-      <details id="playlist-preview" class="pl-preview">
+      <details id="saved-box" class="liked-box">
         <summary>
-          <span id="pl-preview-title">Треки выбранного плейлиста</span>
-          <span id="pl-preview-count" class="status"></span>
-          <button id="btn-pl-refresh" class="secondary" type="button" title="Обновить список">⟳</button>
+          <span>Сохранённые альбомы</span>
+          <span id="saved-count" class="status"></span>
         </summary>
-        <div id="pl-preview-list" class="pl-preview-list"></div>
+        <div class="liked-body">
+          <input id="saved-filter" placeholder="поиск по сохранённым..." />
+          <div id="saved-list" class="list"></div>
+        </div>
       </details>
-
+      <details id="liked-box" class="liked-box">
+        <summary>
+          <span>Любимые альбомы (Яндекс Музыка)</span>
+          <span id="liked-count" class="status"></span>
+          <button id="btn-liked-load" class="secondary" type="button" title="Загрузить любимые альбомы">⟳ Загрузить</button>
+        </summary>
+        <div class="liked-body">
+          <input id="liked-filter" placeholder="поиск по любимым..." />
+          <div id="liked-results" class="list"></div>
+        </div>
+      </details>
       <div id="search-results" class="list"></div>
 
       <div id="tracks-box" style="display:none">
@@ -175,9 +182,30 @@
           <strong id="tracks-title"></strong>
           <button id="btn-tracks-none" class="secondary">Только основные (без live/demo/интро)</button>
           <button id="btn-tracks-all" class="secondary">Выбрать все</button>
+          <button id="btn-tracks-clear" class="secondary">Снять выделение</button>
           <span id="tracks-status" class="status"></span>
         </div>
         <div id="tracks-list" class="tracks"></div>
+        <div class="row">
+          <span class="pl-select-row pl-inline">
+            <select id="playlist"></select>
+            <button id="btn-playlist-refresh" class="secondary" type="button" title="Обновить список плейлистов">⟳</button>
+          </span>
+          <button id="btn-add">Добавить в плейлист</button>
+          <button id="btn-clear" class="danger" title="Удалить все треки из выбранного плейлиста">Очистить плейлист</button>
+        </div>
+        <details id="playlist-preview" class="pl-preview">
+          <summary>
+            <span id="pl-preview-title">Треки выбранного плейлиста</span>
+            <span id="pl-preview-count" class="status"></span>
+            <button id="btn-pl-refresh" class="secondary" type="button" title="Обновить список">⟳</button>
+          </summary>
+          <div id="pl-preview-list" class="pl-preview-list"></div>
+        </details>
+        <div class="checks">
+          <label><input id="skip_existing" type="checkbox" checked /> Не дублировать имеющиеся треки</label>
+          <label><input id="at_end" type="checkbox" checked /> Добавлять в конец</label>
+        </div>
       </div>
 
       <pre id="log"></pre>

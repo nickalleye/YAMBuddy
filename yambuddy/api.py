@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from . import __version__
 from .config import load_config, save_config
 from .history_cache import merge_history
+from .liked_cache import load_liked, save_liked
 from .saved import list_saved, remove_album, save_album
 from .ym import (
     YMAuthError,
@@ -49,6 +50,7 @@ class ConfigPayload(BaseModel):
 
 class SettingsPayload(BaseModel):
     stats_default: str = ""  # compact | extended | large
+    show_extra: bool | None = None  # помечать доп. треки (None = не менять)
 
 
 class AddPayload(BaseModel):
@@ -89,7 +91,12 @@ def _client_from_config() -> YMClient:
 def get_config() -> dict:
     cfg = load_config()
     return {
-        "config": {"token": cfg.token, "uid": cfg.uid, "stats_default": cfg.stats_default},
+        "config": {
+            "token": cfg.token,
+            "uid": cfg.uid,
+            "stats_default": cfg.stats_default,
+            "show_extra": cfg.show_extra,
+        },
         "have_token": bool(cfg.token),
         "path": cfg.path,
     }
@@ -107,10 +114,19 @@ def put_config(payload: ConfigPayload) -> dict:
 @app.put("/api/settings")
 def put_settings(payload: SettingsPayload) -> dict:
     cfg = load_config()
-    v = payload.stats_default if payload.stats_default in ("compact", "extended", "large") else ""
-    cfg.stats_default = v
+    if payload.stats_default is not None:
+        cfg.stats_default = (
+            payload.stats_default if payload.stats_default in ("compact", "extended", "large") else ""
+        )
+    if payload.show_extra is not None:
+        cfg.show_extra = payload.show_extra
     p = save_config(cfg)
-    return {"saved": True, "stats_default": cfg.stats_default, "path": str(p)}
+    return {
+        "saved": True,
+        "stats_default": cfg.stats_default,
+        "show_extra": cfg.show_extra,
+        "path": str(p),
+    }
 
 
 # ============================================================
@@ -412,6 +428,44 @@ def saved_delete(album_id: int) -> dict:
     return {"ok": True, "albums": remove_album(album_id)}
 
 
+@app.get("/api/liked-albums")
+def liked_albums() -> dict:
+    """Альбомы, отмеченные лайком (сердечком) в Яндекс Музыке.
+
+    Свежий список сохраняется как полный снимок: снятые лайки исчезают.
+    Если Яндекс недоступен — отдаём последний сохранённый снимок.
+    """
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    client = YMClient(token=cfg.token, uid=cfg.uid)
+    try:
+        liked = client.liked_album_ids()
+        ids = [int(x["id"]) for x in liked]
+        full = client.albums_by_ids(ids) if ids else []
+    except YMAuthError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except YMError as e:
+        cached = load_liked()
+        if cached:
+            return {"albums": cached, "cached": True}
+        raise HTTPException(status_code=502, detail=str(e))
+    by_id = {a.get("id"): a for a in full}
+    albums = []
+    for x in liked:
+        a = by_id.get(x["id"])
+        if not a:
+            continue
+        b = _album_brief(a)
+        b["liked_at"] = x.get("timestamp")
+        albums.append(b)
+    try:
+        save_liked(albums)
+    except OSError:
+        pass  # снимок не сохранился — список всё равно отдаём
+    return {"albums": albums, "cached": False}
+
+
 # ============================================================
 # Плейлисты
 # ============================================================
@@ -495,7 +549,7 @@ def clear_playlist_endpoint(payload: ClearPayload) -> dict:
 
 
 # ============================================================
-# Preview + Run (добавление)
+# Добавление альбома в плейлист
 # ============================================================
 def _resolve_album(payload: AddPayload) -> dict:
     album_id = payload.album_id or parse_album_id(payload.album)
@@ -516,35 +570,6 @@ def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
         raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
         raise HTTPException(status_code=502, detail=str(e))
-
-
-@app.post("/api/preview")
-def preview(payload: AddPayload) -> dict:
-    """Dry-run: что будет добавлено, без записи."""
-    album = _resolve_album(payload)
-    cfg = load_config()
-    existing: set[tuple[int, int]] = set()
-    playlist_title = None
-    playlist_len = 0
-    if cfg.token and payload.playlist_kind not in (None, ""):
-        client = YMClient(token=cfg.token, uid=cfg.uid)
-        pl = _resolve_playlist(payload, client)
-        existing = playlist_existing_keys(pl)
-        playlist_title = pl.get("title")
-        playlist_len = len(pl.get("tracks") or [])
-
-    at = playlist_len if payload.at_end else 0
-    diff, added, skipped = build_insert_diff(
-        album, existing, skip_existing=payload.skip_existing, at=at, track_ids=payload.track_ids
-    )
-    return {
-        "album": _album_brief(album),
-        "playlist_title": playlist_title,
-        "tracks_total": len(album_track_ids(album)),
-        "will_add": added,
-        "will_skip": skipped,
-        "diff": diff,
-    }
 
 
 @app.post("/api/add")

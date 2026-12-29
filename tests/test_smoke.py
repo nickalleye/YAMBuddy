@@ -76,8 +76,7 @@ def test_track_is_extra():
     assert track_is_extra({"type": "comment", "title": "интро"})
     assert track_is_extra({"type": "music", "title": "Song", "version": "Live"})
     assert track_is_extra({"type": "music", "title": "Song", "version": "Dubman Remix"})
-    assert track_is_extra({"type": "music", "title": "Song (Demo)"})
-    assert track_is_extra({"type": "music", "title": "Песня (Акустика)"})
+    assert track_is_extra({"type": "music", "title": "Song", "version": "Bonus Track"})
     assert not track_is_extra({"type": "music", "title": "Song"})
     assert not track_is_extra({"type": "music", "title": "Song", "version": "Album Version"})
     assert not track_is_extra({"type": "music", "title": "Song", "version": "Original Version"})
@@ -87,11 +86,12 @@ def test_track_is_extra():
     assert track_is_extra({"title": "Magic Me", "version": "Pre-LP Audition Tape"})
     assert track_is_extra({"title": "Hello It's Me", "version": "Mono Single Mix"})
     assert track_is_extra({"title": "Why Is It Me", "version": 'Early Version of "Lemming Song"'})
-    # пометка в скобках в названии
-    assert track_is_extra({"title": "Song (Pre-LP Audition Tape)"})
-    assert track_is_extra({"title": "Song (Abbey Road Version)"})
-    assert not track_is_extra({"title": "Song (Original)"})
-    assert not track_is_extra({"title": "Song (Album Version)"})
+    # название не разбираем: ни скобки, ни слова в нём не влияют
+    assert not track_is_extra({"title": "Fuzzorgasm (Keep On Screaming)"})
+    assert not track_is_extra({"title": "At Times We Live Alone"})
+    assert not track_is_extra({"title": "Song (Live)"})
+    assert not track_is_extra({"title": "Song (Abbey Road Version)"})
+    assert not track_is_extra({"title": "Tolly Cobbold Bonus Track"})
 
 
 def test_album_tracks_flags_extra():
@@ -299,15 +299,20 @@ def test_config_stats_default_roundtrip(tmp_path):
     p = tmp_path / "config.json"
     cfg = load_config(p)
     assert cfg.stats_default == ""
+    assert cfg.show_extra is True  # по умолчанию доп. треки помечаются
     cfg.token = "tok"
     cfg.stats_default = "large"
+    cfg.show_extra = False
     save_config(cfg, p)
     again = load_config(p)
     assert again.token == "tok" and again.stats_default == "large"
-    # старый конфиг без поля — не падает
+    assert again.show_extra is False
+    # старый конфиг без поля — не падает, пометка включена
     p.write_text('{"token": "t"}', encoding="utf-8")
     assert load_config(p).stats_default == ""
+    assert load_config(p).show_extra is True
     assert Config.from_dict({}).stats_default == ""
+    assert Config.from_dict({}).show_extra is True
 
 
 def test_history_backup_restores_when_main_file_lost(tmp_path, monkeypatch):
@@ -339,3 +344,21 @@ def test_history_backup_restores_when_main_file_lost(tmp_path, monkeypatch):
     other = tmp_path / "src" / "history.json"
     history_cache.merge_history([day("2026-12-22", 3)], other)
     assert not (tmp_path / "src" / "history.backup.json").exists()
+
+
+def test_liked_cache_overwrites_snapshot(tmp_path):
+    from yambuddy.liked_cache import load_liked, save_liked
+
+    p = tmp_path / "liked_albums.json"
+    assert load_liked(p) == []
+
+    save_liked([{"id": 1, "title": "A"}, {"id": 2, "title": "B"}], p)
+    assert [a["id"] for a in load_liked(p)] == [1, 2]
+
+    # лайк снят — альбома 2 больше нет (перезапись, а не мерж)
+    save_liked([{"id": 1, "title": "A"}, {"id": 3, "title": "C"}], p)
+    assert [a["id"] for a in load_liked(p)] == [1, 3]
+
+    # пустой снимок тоже перезаписывает
+    save_liked([], p)
+    assert load_liked(p) == []

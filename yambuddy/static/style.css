@@ -48,11 +48,24 @@ main.wide { max-width: 1400px; }
 h2 { font-size: 15px; margin: 4px 0 12px; }
 #tab-auth h3 { font-size: 14px; margin: 18px 0 6px; }
 #tab-auth h3:first-of-type { margin-top: 0; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.saved-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
-.saved-row label { flex: 1 1 220px; }
-.saved-row input, .saved-row select { width: 100%; }
-.saved-row button { white-space: nowrap; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
+.grid2 label > input, .grid2 label > select { height: 36px; box-sizing: border-box; }
+.pl-select-row, .album-row { display: flex; gap: 8px; align-items: center; }
+.pl-select-row select, .album-row input { flex: 1 1 auto; min-width: 0; }
+.pl-select-row button { flex: 0 0 auto; height: 36px; padding: 0 10px; }
+/* селект плейлиста в строке с кнопками «Добавить в …» */
+.pl-inline { flex: 0 1 340px; }
+.pl-inline select { height: 36px; box-sizing: border-box; }
+.album-row button { flex: 0 0 auto; height: 36px; white-space: nowrap; }
+/* кнопка «Сохранить альбом» — рядом с полем альбома */
+.saved-actions { display: flex; gap: 8px; align-items: flex-end; }
+.saved-actions button { height: 36px; white-space: nowrap; }
+/* строки сохранённых альбомов с кнопкой удаления */
+.list .item.saved-item { align-items: center; gap: 8px; }
+.saved-title { flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.saved-title b { color: var(--text); }
+.saved-title span { color: var(--muted); font-size: 12px; }
+.saved-del { flex: 0 0 auto; padding: 2px 8px; font-size: 12px; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 input, select {
   background: var(--bg);
@@ -118,6 +131,12 @@ a { color: var(--accent); }
   cursor: pointer;
 }
 .list .item:hover { border-color: var(--accent); }
+/* выбранный альбом — отдельным оттенком, не путается с фокусом/ховером */
+.list .item.selected {
+  border-color: #6d8f4a;
+  background: #1f2a18;
+}
+.list .item.selected:hover { border-color: #86ab5c; }
 .list .item b { color: var(--text); }
 .list .item span { color: var(--muted); font-size: 12px; }
 .tracks {
@@ -189,7 +208,35 @@ a { color: var(--accent); }
 .hist-track .title { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .hist-track .artists { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .hist-track .dur { color: var(--muted); font-size: 12px; flex: 0 0 auto; }
-#history-box { max-height: 520px; overflow-y: auto; }
+.liked-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 12px 0;
+  background: var(--panel);
+}
+.liked-box summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  list-style: none;
+}
+.liked-box summary::-webkit-details-marker { display: none; }
+.liked-box summary::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 11px;
+}
+.liked-box[open] summary::before { content: "▾"; }
+.liked-box summary .status { margin-left: auto; }
+.liked-box summary button { padding: 2px 8px; font-size: 12px; }
+.liked-body { padding: 0 10px 8px; border-top: 1px solid var(--border); }
+.liked-body #liked-filter { width: 100%; margin: 8px 0; }
+.liked-body .list { margin: 0; }
+#liked-results { max-height: 420px; overflow-y: auto; }
+#history-box { max-height: 70vh; overflow-y: auto; }
 .stats-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 12px 0; }
 .stats-card {
   background: var(--panel);
