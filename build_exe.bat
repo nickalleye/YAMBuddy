@@ -21,10 +21,11 @@ set "ARCHIVE=dist\YAMBuddy-v%VERSION%.zip"
 set "STAGE=dist\YAMBuddy"
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
 mkdir "%STAGE%" && copy /y "dist\YAMBuddy.exe" "%STAGE%\YAMBuddy.exe" >nul || exit /b 1
+copy /y "readme.txt" "%STAGE%\readme.txt" >nul || exit /b 1
 if exist "%ARCHIVE%" del /q "%ARCHIVE%"
-"%PYTHON%" -c "import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); z.write(sys.argv[2], os.path.join('YAMBuddy', 'YAMBuddy.exe')); z.close()" "%ARCHIVE%" "%STAGE%\YAMBuddy.exe" || exit /b 1
+"%PYTHON%" -c "import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED); [z.write(os.path.join(sys.argv[2], n), os.path.join('YAMBuddy', n)) for n in ('YAMBuddy.exe', 'readme.txt')]; z.close()" "%ARCHIVE%" "%STAGE%" || exit /b 1
 
 echo Done: dist\YAMBuddy.exe
-echo Staged: dist\YAMBuddy\YAMBuddy.exe
+echo Staged: dist\YAMBuddy\YAMBuddy.exe, dist\YAMBuddy\readme.txt
 echo Zip:  %ARCHIVE%
 endlocal

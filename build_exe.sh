@@ -26,10 +26,11 @@ STAGE="dist/YAMBuddy"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp -f "dist/YAMBuddy.exe" "$STAGE/YAMBuddy.exe"
+cp -f "readme.txt" "$STAGE/readme.txt"
 rm -f "$ARCHIVE"
-"$PYTHON" -c 'import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.write(sys.argv[2], os.path.join("YAMBuddy", "YAMBuddy.exe")); z.close()' \
-  "$ARCHIVE" "$STAGE/YAMBuddy.exe"
+"$PYTHON" -c 'import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); [z.write(os.path.join(sys.argv[2], n), os.path.join("YAMBuddy", n)) for n in ("YAMBuddy.exe", "readme.txt")]; z.close()' \
+  "$ARCHIVE" "$STAGE"
 
 echo "Готово: dist/YAMBuddy.exe"
-echo "Папка:  $STAGE/YAMBuddy.exe"
+echo "Папка:  $STAGE/YAMBuddy.exe, $STAGE/readme.txt"
 echo "Архив:  $ARCHIVE"
