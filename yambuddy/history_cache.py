@@ -143,12 +143,37 @@ def import_history(raw: str | bytes, path: Path | None = None) -> int:
     return len(merge_history(fresh, path))
 
 
+def _tracks_in(day: dict) -> int:
+    return sum(len(it.get("tracks") or []) for it in day.get("items") or [])
+
+
+def _day_keys(day: dict) -> set[tuple]:
+    return {
+        (t.get("id"), t.get("album_id"))
+        for it in day.get("items") or []
+        for t in it.get("tracks") or []
+        if t.get("id") is not None
+    }
+
+
+def _merge_day(old: dict, new: dict) -> dict:
+    """Свежая версия дня не должна терять уже накопленные треки.
+
+    API Яндекса со временем урезает старые дни: тот же день может прийти
+    с меньшим числом треков. Такой ответ не должен затирать архив -- берём
+    старую версию, если в ней есть треки, которых в новой нет.
+    """
+    if _day_keys(old) - _day_keys(new):
+        return old
+    return new
+
+
 def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
     """Мержит свежие дни от API в архив и возвращает объединённую историю.
 
     - новый день — добавляется;
-    - существующий день, который в API всё ещё есть, — заменяется свежей версией
-      (там могли появиться новые прослушивания или добраться названия треков);
+    - существующий день обновляется свежей версией (новые прослушивания,
+      названия треков), но только если она не теряет уже накопленные треки;
     - дни, которых в свежих данных уже нет, — остаются из архива.
     Файл переписывается, только если что-то реально изменилось.
     """
@@ -160,9 +185,14 @@ def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
         if not date:
             continue
         old = days.get(date)
-        if old is None or _fingerprint(old) != _fingerprint(d):
+        if old is None:
             days[date] = d
             changed = True
+        else:
+            merged = _merge_day(old, d)
+            if _fingerprint(merged) != _fingerprint(old):
+                days[date] = merged
+                changed = True
     if changed or not p.exists():
         _save(p, days)
         _save_backup(days)

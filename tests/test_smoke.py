@@ -346,6 +346,37 @@ def test_history_backup_restores_when_main_file_lost(tmp_path, monkeypatch):
     assert not (tmp_path / "src" / "history.backup.json").exists()
 
 
+def test_merge_history_does_not_shrink_existing_day(tmp_path):
+    from yambuddy.history_cache import merge_history
+
+    p = tmp_path / "history.json"
+
+    def day(date, ids):
+        return {
+            "date": date,
+            "items": [{"tracks": [{"id": i, "album_id": 1, "title": f"T{i}"} for i in ids]}],
+        }
+
+    # день с 3 треками
+    merge_history([day("2026-11-30", [1, 2, 3])], p)
+
+    # API вернул тот же день, но только с 2 треками — архив не должен усохнуть
+    out = merge_history([day("2026-11-30", [1, 2])], p)
+    assert [t["id"] for it in out[0]["items"] for t in it["tracks"]] == [1, 2, 3]
+
+    # свежая версия с новым треком — обновляется
+    out = merge_history([day("2026-11-30", [1, 2, 3, 4])], p)
+    assert len(out[0]["items"][0]["tracks"]) == 4
+
+    # потеря старого трека при росте числа — тоже не заменяем
+    out = merge_history([day("2026-11-30", [3, 4, 5])], p)
+    assert [t["id"] for it in out[0]["items"] for t in it["tracks"]] == [1, 2, 3, 4]
+
+    # новый день добавляется
+    out = merge_history([day("2026-12-01", [9])], p)
+    assert [d["date"] for d in out] == ["2026-12-01", "2026-11-30"]
+
+
 def test_import_history_merges_and_validates(tmp_path):
     import json
 

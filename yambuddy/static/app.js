@@ -667,6 +667,21 @@ function fillPlaylistSelect(sel, data) {
   }
 }
 
+// название выбранного в истории плейлиста для кнопки «Добавить отмеченные…»
+function historyPlaylistTitle() {
+  const sel = $("#history-playlist");
+  const opt = sel.options[sel.selectedIndex];
+  if (!opt || !sel.value) return "";
+  return (opt.textContent || "").replace(/\s*\(\d+\s*тр\.\)$/, "").trim();
+}
+
+function syncHistoryAddButton() {
+  const btn = $("#btn-history-add");
+  if (!btn) return;
+  const t = historyPlaylistTitle();
+  btn.textContent = t ? `Добавить в «${t}»` : "Добавить отмеченные в плейлист";
+}
+
 async function loadHistoryPlaylists() {
   const sel = $("#history-playlist");
   try {
@@ -675,7 +690,10 @@ async function loadHistoryPlaylists() {
   } catch (e) {
     log("Плейлисты для истории: " + e.message);
   }
+  syncHistoryAddButton();
 }
+
+$("#history-playlist").addEventListener("change", syncHistoryAddButton);
 
 function updateHistoryStatus() {
   const total = document.querySelectorAll("#history-box input[type=checkbox]").length;
