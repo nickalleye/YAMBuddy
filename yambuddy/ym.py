@@ -6,6 +6,7 @@ OAuth-токен (`Authorization: OAuth <token>`).
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -223,17 +224,17 @@ class YMClient:
         )
         return (data or {}).get("result") or {}
 
-    def clear_playlist(self, kind: int | str) -> int:
-        """Удаляет все треки плейлиста. Возвращает, сколько было удалено."""
+    def clear_playlist(self, kind: int | str) -> tuple[int, str]:
+        """Удаляет все треки плейлиста. Возвращает (сколько удалено, название)."""
         if not self.uid:
             self.fetch_uid()
         pl = self.get_playlist(kind)
+        title = pl.get("title") or ""
         n = len(pl.get("tracks") or [])
-        if not n:
-            return 0
-        diff = [{"op": "delete", "from": 0, "to": n}]
-        self.change_playlist(kind, diff, int(pl.get("revision") or 1))
-        return n
+        if n:
+            diff = [{"op": "delete", "from": 0, "to": n}]
+            self.change_playlist(kind, diff, int(pl.get("revision") or 1))
+        return n, title
 
     def change_playlist(self, kind: int | str, diff: list[dict], revision: int) -> dict:
         if not self.uid:
@@ -247,8 +248,6 @@ class YMClient:
 
 
 def _json(obj: Any) -> str:
-    import json
-
     return json.dumps(obj, ensure_ascii=False)
 
 
@@ -544,7 +543,7 @@ def _parse_day(value: str | None) -> datetime.date | None:
         return None
 
 
-def history_tracks(history_tabs: list[dict], full_models_count: int = 0) -> list[dict]:
+def history_tracks(history_tabs: list[dict]) -> list[dict]:
     """Плоский список треков из истории прослушивания для UI.
 
     Возвращает дни: [{"date": "2026-12-06", "items": [{"context_type": ...,

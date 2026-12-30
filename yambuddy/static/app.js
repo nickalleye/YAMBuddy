@@ -57,6 +57,7 @@ async function api(path, opts = {}) {
 // ---------------------------------------------------------------- config / auth
 async function loadConfig() {
   const data = await api("/api/config");
+  if (data.version) $("#version").textContent = "v" + data.version;
   $("#saved-status").textContent = data.have_token
     ? `Авторизован (uid ${data.config.uid || "?"})`
     : "Не авторизован";
@@ -153,12 +154,32 @@ $("#btn-auth-logout").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------- playlists
-// название выбранного плейлиста для кнопки «Добавить в плейлист»
-function playlistTitle() {
-  const sel = $("#playlist");
+// название выбранного в списке плейлиста (без суффикса «(N тр.)»)
+function selectedPlaylistTitle(sel) {
   const opt = sel.options[sel.selectedIndex];
   if (!opt || !sel.value) return "";
   return (opt.textContent || "").replace(/\s*\(\d+\s*тр\.\)$/, "").trim();
+}
+
+// заполняет списки выбора плейлистов одинаковыми опциями
+function fillPlaylistSelect(sel, data) {
+  sel.innerHTML = "";
+  (data.playlists || []).forEach((p) => {
+    const opt = document.createElement("option");
+    opt.value = p.kind;
+    opt.textContent = `${p.title} (${p.track_count ?? "?"} тр.)`;
+    sel.appendChild(opt);
+  });
+  if (!data.playlists || !data.playlists.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "— нет плейлистов —";
+    sel.appendChild(opt);
+  }
+}
+
+function playlistTitle() {
+  return selectedPlaylistTitle($("#playlist"));
 }
 
 function syncAddButton() {
@@ -172,20 +193,7 @@ async function loadPlaylists() {
   const sel = $("#playlist");
   const prev = sel.value; // выбранный плейлист, чтобы не скидывать на первый
   try {
-    const data = await api("/api/playlists");
-    sel.innerHTML = "";
-    (data.playlists || []).forEach((p) => {
-      const opt = document.createElement("option");
-      opt.value = p.kind;
-      opt.textContent = `${p.title} (${p.track_count ?? "?"} тр.)`;
-      sel.appendChild(opt);
-    });
-    if (!data.playlists || !data.playlists.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "— нет плейлистов —";
-      sel.appendChild(opt);
-    }
+    fillPlaylistSelect(sel, await api("/api/playlists"));
     // возвращаем прежний выбор, если такой плейлист ещё есть
     if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
   } catch (e) {
@@ -284,6 +292,24 @@ $("#btn-pl-refresh").addEventListener("click", (e) => {
   loadPlaylistPreview();
 });
 
+// ---------------------------------------------------------------- album item
+// Единая отрисовка строки альбома (сохранённые / любимые / поиск).
+// textContent вместо innerHTML: названия и артисты приходят из внешнего API.
+function albumItem(a, extraText = "") {
+  const item = document.createElement("div");
+  item.className = "item";
+  item.dataset.id = a.id;
+  const title = document.createElement("b");
+  title.textContent = a.title || "?";
+  item.appendChild(title);
+  const meta = document.createElement("span");
+  const parts = [a.artists || "", a.year || "", a.track_count ? a.track_count + " тр." : "", "id " + a.id];
+  if (extraText) parts.push(extraText);
+  meta.textContent = " " + parts.filter((x) => x !== "").join(" · ");
+  item.appendChild(meta);
+  return item;
+}
+
 // ---------------------------------------------------------------- saved albums
 let savedAlbums = [];
 
@@ -311,7 +337,12 @@ function renderSaved() {
     item.dataset.id = a.id;
     const label = document.createElement("span");
     label.className = "saved-title";
-    label.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""}${a.year ? " · " + a.year : ""} · id ${a.id}</span>`;
+    const labelTitle = document.createElement("b");
+    labelTitle.textContent = a.title || "?";
+    label.appendChild(labelTitle);
+    const labelMeta = document.createElement("span");
+    labelMeta.textContent = ` ${a.artists || ""}${a.year ? " · " + a.year : ""} · id ${a.id}`;
+    label.appendChild(labelMeta);
     label.addEventListener("click", () => {
       $("#album").value = a.id;
       loadAlbumTracks();
@@ -393,10 +424,7 @@ function renderLiked() {
     ? likedAlbums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q))
     : likedAlbums;
   albums.forEach((a) => {
-    const item = document.createElement("div");
-    item.className = "item";
-    item.dataset.id = a.id;
-    item.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""} · ${a.year || ""} · ${a.track_count || "?"} тр. · id ${a.id}</span>`;
+    const item = albumItem(a);
     item.addEventListener("click", () => selectAlbum(a));
     box.appendChild(item);
   });
@@ -455,10 +483,7 @@ async function doSearch() {
   try {
     const data = await api("/api/search?q=" + encodeURIComponent(q));
     (data.albums || []).forEach((a) => {
-      const item = document.createElement("div");
-      item.className = "item";
-      item.dataset.id = a.id;
-      item.innerHTML = `<b>${a.title || "?"}</b> <span>${a.artists || ""} · ${a.year || ""} · ${a.track_count || "?"} тр. · id ${a.id}</span>`;
+      const item = albumItem(a);
       item.addEventListener("click", () => selectAlbum(a, true));
       box.appendChild(item);
     });
@@ -651,28 +676,9 @@ $("#btn-add").addEventListener("click", async () => {
 // ---------------------------------------------------------------- history
 let historyDays = [];
 
-function fillPlaylistSelect(sel, data) {
-  sel.innerHTML = "";
-  (data.playlists || []).forEach((p) => {
-    const opt = document.createElement("option");
-    opt.value = p.kind;
-    opt.textContent = `${p.title} (${p.track_count ?? "?"} тр.)`;
-    sel.appendChild(opt);
-  });
-  if (!data.playlists || !data.playlists.length) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "— нет плейлистов —";
-    sel.appendChild(opt);
-  }
-}
-
 // название выбранного в истории плейлиста для кнопки «Добавить отмеченные…»
 function historyPlaylistTitle() {
-  const sel = $("#history-playlist");
-  const opt = sel.options[sel.selectedIndex];
-  if (!opt || !sel.value) return "";
-  return (opt.textContent || "").replace(/\s*\(\d+\s*тр\.\)$/, "").trim();
+  return selectedPlaylistTitle($("#history-playlist"));
 }
 
 function syncHistoryAddButton() {
@@ -723,7 +729,13 @@ function renderHistory(days) {
     const header = document.createElement("div");
     header.className = "day-header";
     const count = day.items.reduce((n, it) => n + it.tracks.length, 0);
-    header.innerHTML = `<b>${fmtDate(day.date)}</b> <span class="count">${count} тр.</span>`;
+    const dateB = document.createElement("b");
+    dateB.textContent = fmtDate(day.date);
+    header.appendChild(dateB);
+    const countSpan = document.createElement("span");
+    countSpan.className = "count";
+    countSpan.textContent = `${count} тр.`;
+    header.appendChild(countSpan);
     dayBox.appendChild(header);
     const itemsBox = document.createElement("div");
     itemsBox.className = "day-items";
@@ -1114,4 +1126,3 @@ loadConfig().then(() => {
   loadHistoryPlaylists();
 });
 loadSaved();
-$("#version").textContent = "v0.1.0-beta";

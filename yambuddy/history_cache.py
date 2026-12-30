@@ -81,10 +81,6 @@ def _write_file(path: Path, days: dict[str, dict]) -> Path:
     return path
 
 
-def _save(path: Path, days: dict[str, dict]) -> Path:
-    return _write_file(path, days)
-
-
 def _save_backup(days: dict[str, dict]) -> None:
     """Резервная копия рядом с exe — на случай сноса системы.
 
@@ -97,7 +93,6 @@ def _save_backup(days: dict[str, dict]) -> None:
         _write_file(backup, days)
     except OSError:
         pass
-
 
 def _backup_if_missing(days: dict[str, dict]) -> None:
     backup = default_backup_dir()
@@ -194,7 +189,7 @@ def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
                 days[date] = merged
                 changed = True
     if changed or not p.exists():
-        _save(p, days)
+        _write_file(p, days)
         _save_backup(days)
     else:
         # архив есть, но копии рядом с exe может не быть — создаём при первом же запросе

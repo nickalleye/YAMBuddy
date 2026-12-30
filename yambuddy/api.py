@@ -93,13 +93,13 @@ def get_config() -> dict:
     cfg = load_config()
     return {
         "config": {
-            "token": cfg.token,
             "uid": cfg.uid,
             "stats_default": cfg.stats_default,
             "show_extra": cfg.show_extra,
         },
         "have_token": bool(cfg.token),
         "path": cfg.path,
+        "version": __version__,
     }
 
 
@@ -148,7 +148,7 @@ def auth_start() -> dict:
         device_id = secrets.token_hex(5)
         try:
             code = YMClient().request_device_code(device_id)
-        except (YMError, Exception) as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=f"Не удалось получить код: {e}")
 
         _auth_state.update(
@@ -217,13 +217,14 @@ def auth_start() -> dict:
 def auth_status() -> dict:
     with _auth_lock:
         st = dict(_auth_state)
+    cfg = load_config()
     return {
         "status": st["status"],
         "error": st["error"],
         "user_code": st["user_code"] if st["status"] == "pending" else None,
         "verification_url": st["verification_url"] if st["status"] == "pending" else None,
-        "have_token": bool(load_config().token),
-        "uid": load_config().uid,
+        "have_token": bool(cfg.token),
+        "uid": cfg.uid,
     }
 
 
@@ -275,6 +276,18 @@ def _album_brief(a: dict) -> dict:
 # ============================================================
 # История прослушивания
 # ============================================================
+def _load_history_days(client: YMClient) -> list[dict]:
+    """Свежие дни из API + названия треков + объединение с локальным архивом."""
+    tabs = client.music_history(full_models_count=500)
+    days = history_tracks(tabs)
+    _fill_history_titles(client, days)
+    try:
+        return merge_history(days)
+    except OSError:
+        # архив недоступен для записи — просто отдаём свежие дни
+        return days
+
+
 @app.get("/api/history")
 def history(limit_days: int = 14) -> dict:
     """История прослушивания: дни с контекстами и треками."""
@@ -283,18 +296,11 @@ def history(limit_days: int = 14) -> dict:
         raise HTTPException(status_code=401, detail="Нужна авторизация")
     client = YMClient(token=cfg.token, uid=cfg.uid)
     try:
-        tabs = client.music_history(full_models_count=500)
+        all_days = _load_history_days(client)
     except YMAuthError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
         raise HTTPException(status_code=502, detail=str(e))
-    days = history_tracks(tabs)
-    _fill_history_titles(client, days)
-    try:
-        all_days = merge_history(days)
-    except OSError:
-        # архив недоступен для записи — просто отдаём свежие дни
-        all_days = days
     if limit_days:
         # limit_days — сколько последних дней показать; история идёт от новых к старым
         all_days = all_days[: max(0, limit_days)]
@@ -347,17 +353,11 @@ def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
         raise HTTPException(status_code=401, detail="Нужна авторизация")
     client = YMClient(token=cfg.token, uid=cfg.uid)
     try:
-        tabs = client.music_history(full_models_count=500)
+        all_days = _load_history_days(client)
     except YMAuthError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
         raise HTTPException(status_code=502, detail=str(e))
-    days = history_tracks(tabs)
-    _fill_history_titles(client, days)
-    try:
-        all_days = merge_history(days)
-    except OSError:
-        all_days = days
     period_days = {"today": 1, "7d": 7, "all": None}.get(period or "all")
     stats = history_stats(all_days, period_days, big_covers=big_covers)
     # названия и обложки альбомов для топа (если не пришли из истории)
@@ -573,13 +573,12 @@ def clear_playlist_endpoint(payload: ClearPayload) -> dict:
         raise HTTPException(status_code=401, detail="Нужна авторизация")
     client = YMClient(token=cfg.token, uid=cfg.uid)
     try:
-        pl = client.get_playlist(payload.playlist_kind)
-        removed = client.clear_playlist(payload.playlist_kind)
+        removed, title = client.clear_playlist(payload.playlist_kind)
     except YMAuthError as e:
         raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
         raise HTTPException(status_code=502, detail=str(e))
-    return {"cleared": True, "removed": removed, "playlist_title": pl.get("title")}
+    return {"cleared": True, "removed": removed, "playlist_title": title}
 
 
 # ============================================================

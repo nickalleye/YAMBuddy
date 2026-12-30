@@ -264,8 +264,8 @@ def test_clear_playlist_diff_shape():
             calls.append((kind, diff, revision))
             return {}
 
-    n = Fake(token="x", uid="1").clear_playlist("5")
-    assert n == 3
+    n, title = Fake(token="x", uid="1").clear_playlist("5")
+    assert n == 3 and title == "T"
     assert calls == [("5", [{"op": "delete", "from": 0, "to": 3}], 7)]
 
 
@@ -279,7 +279,7 @@ def test_clear_playlist_empty():
         def change_playlist(self, *a, **kw):  # type: ignore[override]
             raise AssertionError("не должен вызываться")
 
-    assert Fake(token="x", uid="1").clear_playlist("5") == 0
+    assert Fake(token="x", uid="1").clear_playlist("5") == (0, "T")
 
 
 def test_playlist_existing_keys_nested():
@@ -421,3 +421,29 @@ def test_liked_cache_overwrites_snapshot(tmp_path):
     # пустой снимок тоже перезаписывает
     save_liked([], p)
     assert load_liked(p) == []
+
+
+def test_api_config_exposes_version_not_token(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr(config, "default_config_path", lambda: cfg_file)
+
+    cfg = config.load_config()
+    cfg.token = "SECRET"
+    cfg.uid = "42"
+    config.save_config(cfg)
+
+    resp = TestClient(api.app).get("/api/config")
+    assert resp.status_code == 200
+    body = resp.json()
+    # версия доступна интерфейсу (не хардкодится в app.js)
+    from yambuddy import __version__
+
+    assert body["version"] == __version__
+    assert body["have_token"] is True
+    assert body["config"]["uid"] == "42"
+    # сам токен в ответ не попадает
+    assert "SECRET" not in resp.text
