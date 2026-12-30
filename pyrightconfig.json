@@ -1,5 +1,5 @@
 {
-  "include": ["yambuddy", "tests", "launcher.py"],
+  "include": ["yambuddy", "tests", "build/launcher.py"],
   "exclude": [".venv", "dist", "build"],
   "venvPath": ".",
   "venv": ".venv",

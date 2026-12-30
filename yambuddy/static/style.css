@@ -206,6 +206,19 @@ a { color: var(--accent); }
 .hist-track:hover { background: var(--panel); }
 .hist-track input { flex: 0 0 auto; margin: 0; }
 .hist-track .title { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hist-track .ver { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.hist-track .badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.hist-track.extra .title { color: var(--muted); }
+.hist-track.extra .badge { border-color: #8a6d00; color: #e5b84b; }
+.hist-track.unavailable .title { text-decoration: line-through; }
 .hist-track .artists { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .hist-track .dur { color: var(--muted); font-size: 12px; flex: 0 0 auto; }
 .liked-box {
@@ -370,6 +383,18 @@ a { color: var(--accent); }
 .pl-track .num { color: var(--muted); width: 22px; flex: 0 0 auto; text-align: right; }
 .pl-track .title { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pl-track .ver { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.pl-track .badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.pl-track.extra .title { color: var(--muted); }
+.pl-track.extra .badge { border-color: #8a6d00; color: #e5b84b; }
+.pl-track.unavailable .title { text-decoration: line-through; }
 .pl-track .artists { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .pl-track .dur { color: var(--muted); margin-left: auto; flex: 0 0 auto; }
 #log {

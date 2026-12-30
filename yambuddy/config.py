@@ -5,10 +5,11 @@
 """
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from .jsonstore import load_json, save_json
 
 APP_NAME = "yambuddy"
 
@@ -54,23 +55,14 @@ def load_config(path: Path | None = None) -> Config:
         cfg = Config()
         cfg.path = str(p)
         return cfg
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        data = {}
-    cfg = Config.from_dict(data)
+    data = load_json(p, {})
+    cfg = Config.from_dict(data if isinstance(data, dict) else {})
     cfg.path = str(p)
     return cfg
 
 
 def save_config(cfg: Config, path: Path | None = None) -> Path:
     p = Path(path) if path else (Path(cfg.path) if cfg.path else default_config_path())
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-    if os.name != "nt":
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
+    save_json(p, cfg.to_dict())
     cfg.path = str(p)
     return p

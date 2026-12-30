@@ -7,9 +7,10 @@ API Яндекса отдаёт историю только за последн�
 from __future__ import annotations
 
 import json
-import os
 import sys
 from pathlib import Path
+
+from .jsonstore import data_path, load_json, save_json
 
 _HISTORY_FILENAME = "history.json"
 _BACKUP_FILENAME = "history.backup.json"
@@ -17,9 +18,7 @@ _BACKUP_FILENAME = "history.backup.json"
 
 def default_history_path() -> Path:
     """Лежит рядом с config.json (~/.config/yambuddy/ или %APPDATA%/YAMBuddy/)."""
-    from .config import default_config_path
-
-    return default_config_path().parent / _HISTORY_FILENAME
+    return data_path(_HISTORY_FILENAME)
 
 
 def _exe_dir() -> Path | None:
@@ -51,11 +50,8 @@ def _load(path: Path) -> dict[str, dict]:
 
 
 def _load_file(path: Path) -> dict[str, dict]:
-    if not path.exists():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    data = load_json(path)
+    if data is None:
         return {}
     days = data.get("days") if isinstance(data, dict) else data
     if not isinstance(days, list):
@@ -68,17 +64,8 @@ def _load_file(path: Path) -> dict[str, dict]:
 
 
 def _write_file(path: Path, days: dict[str, dict]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
     ordered = [days[k] for k in sorted(days, reverse=True)]
-    path.write_text(
-        json.dumps({"days": ordered}, ensure_ascii=False), encoding="utf-8"
-    )
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    return path
+    return save_json(path, {"days": ordered}, indent=None)
 
 
 def _save_backup(days: dict[str, dict]) -> None:

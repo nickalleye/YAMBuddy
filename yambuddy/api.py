@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
-from .config import load_config, save_config
+from .config import Config, load_config, save_config
 from .history_cache import default_history_path, import_history, load_history, merge_history
 from .liked_cache import load_liked, save_liked
 from .saved import list_saved, remove_album, save_album
@@ -83,6 +83,32 @@ _auth_state: dict = {
 def _client_from_config() -> YMClient:
     cfg = load_config()
     return YMClient(token=cfg.token, uid=cfg.uid)
+
+
+def _require_client() -> tuple[Config, YMClient]:
+    """Конфиг и клиент с токеном; без токена — 401."""
+    cfg = load_config()
+    if not cfg.token:
+        raise HTTPException(status_code=401, detail="Нужна авторизация")
+    return cfg, YMClient(token=cfg.token, uid=cfg.uid)
+
+
+def _http_error(e: YMError) -> HTTPException:
+    """Преобразует ошибки API Яндекса в HTTP-ответы."""
+    if isinstance(e, YMAuthError):
+        return HTTPException(status_code=401, detail=str(e))
+    return HTTPException(status_code=502, detail=str(e))
+
+
+def _fetch_album(album: str = "", album_id: int | None = None) -> dict:
+    """Загружает альбом по ID или ссылке; без ID — 400, если не найден — 404."""
+    aid = album_id or parse_album_id(album)
+    if aid is None:
+        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
+    try:
+        return YMClient().album_with_tracks(aid)
+    except YMError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 # ============================================================
@@ -250,15 +276,11 @@ def search(q: str = "", limit: int = 10) -> dict:
     # Прямой URL или ID — сразу отдаём альбом
     album_id = parse_album_id(q)
     if album_id is not None:
-        try:
-            alb = YMClient().album_with_tracks(album_id)
-        except YMError as e:
-            raise HTTPException(status_code=404, detail=str(e))
-        return {"albums": [_album_brief(alb)]}
+        return {"albums": [_album_brief(_fetch_album(album_id=album_id))]}
     try:
         results = YMClient().search_albums(q)
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     return {"albums": [_album_brief(a) for a in results[:limit]]}
 
 
@@ -291,16 +313,11 @@ def _load_history_days(client: YMClient) -> list[dict]:
 @app.get("/api/history")
 def history(limit_days: int = 14) -> dict:
     """История прослушивания: дни с контекстами и треками."""
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     try:
         all_days = _load_history_days(client)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     if limit_days:
         # limit_days — сколько последних дней показать; история идёт от новых к старым
         all_days = all_days[: max(0, limit_days)]
@@ -348,16 +365,11 @@ async def history_import(request: Request) -> dict:
 def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
     """Топы треков/исполнителей/альбомов по истории прослушиваний."""
     big_covers = bool(big)
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     try:
         all_days = _load_history_days(client)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     period_days = {"today": 1, "7d": 7, "all": None}.get(period or "all")
     stats = history_stats(all_days, period_days, big_covers=big_covers)
     # названия и обложки альбомов для топа (если не пришли из истории)
@@ -448,10 +460,7 @@ def saved_add(payload: SaveAlbumPayload) -> dict:
     aid = payload.album_id or parse_album_id(payload.album)
     if aid is None:
         raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
-    try:
-        alb = YMClient().album_with_tracks(aid)
-    except YMError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    alb = _fetch_album(album_id=aid)
     brief = _album_brief(alb)
     items = save_album(brief)
     return {"saved": True, "album": brief, "albums": items}
@@ -469,21 +478,18 @@ def liked_albums() -> dict:
     Свежий список сохраняется как полный снимок: снятые лайки исчезают.
     Если Яндекс недоступен — отдаём последний сохранённый снимок.
     """
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     try:
         liked = client.liked_album_ids()
         ids = [int(x["id"]) for x in liked]
         full = client.albums_by_ids(ids) if ids else []
     except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
+        raise _http_error(e)
     except YMError as e:
         cached = load_liked()
         if cached:
             return {"albums": cached, "cached": True}
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     by_id = {a.get("id"): a for a in full}
     albums = []
     for x in liked:
@@ -505,16 +511,11 @@ def liked_albums() -> dict:
 # ============================================================
 @app.get("/api/playlists")
 def playlists() -> dict:
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    cfg, client = _require_client()
     try:
         items = client.list_playlists()
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     out = []
     for p in items:
         out.append(
@@ -536,16 +537,11 @@ def playlists() -> dict:
 def playlist_tracks_endpoint(kind: int | str | None = None) -> dict:
     if kind in (None, ""):
         raise HTTPException(status_code=400, detail="Выберите плейлист")
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     try:
         pl = client.get_playlist(kind)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     return {
         "title": pl.get("title"),
         "revision": pl.get("revision"),
@@ -568,16 +564,11 @@ def clear_playlist_endpoint(payload: ClearPayload) -> dict:
         raise HTTPException(status_code=400, detail="Нужно подтверждение")
     if payload.playlist_kind in (None, ""):
         raise HTTPException(status_code=400, detail="Выберите плейлист")
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     try:
         removed, title = client.clear_playlist(payload.playlist_kind)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
     return {"cleared": True, "removed": removed, "playlist_title": title}
 
 
@@ -585,13 +576,7 @@ def clear_playlist_endpoint(payload: ClearPayload) -> dict:
 # Добавление альбома в плейлист
 # ============================================================
 def _resolve_album(payload: AddPayload) -> dict:
-    album_id = payload.album_id or parse_album_id(payload.album)
-    if album_id is None:
-        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
-    try:
-        return YMClient().album_with_tracks(album_id)
-    except YMError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    return _fetch_album(payload.album, payload.album_id)
 
 
 def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
@@ -599,18 +584,13 @@ def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
         raise HTTPException(status_code=400, detail="Выберите плейлист")
     try:
         return client.get_playlist(payload.playlist_kind)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
 
 
 @app.post("/api/add")
 def add(payload: AddPayload) -> dict:
-    cfg = load_config()
-    if not cfg.token:
-        raise HTTPException(status_code=401, detail="Нужна авторизация")
-    client = YMClient(token=cfg.token, uid=cfg.uid)
+    _cfg, client = _require_client()
     album = _resolve_album(payload)
     pl = _resolve_playlist(payload, client)
 
@@ -634,10 +614,8 @@ def add(payload: AddPayload) -> dict:
     revision = int(pl.get("revision") or 1)
     try:
         client.change_playlist(payload.playlist_kind or "", diff, revision)
-    except YMAuthError as e:
-        raise HTTPException(status_code=401, detail=str(e))
     except YMError as e:
-        raise HTTPException(status_code=502, detail=str(e))
+        raise _http_error(e)
 
     summary["added"] = added
     return summary
@@ -646,13 +624,7 @@ def add(payload: AddPayload) -> dict:
 @app.get("/api/album-tracks")
 def album_tracks_endpoint(album: str = "", album_id: int | None = None) -> dict:
     """Список треков альбома с флагом extra (live/demo/remix/интро) и признаком already."""
-    aid = album_id or parse_album_id(album)
-    if aid is None:
-        raise HTTPException(status_code=400, detail="Укажите ID альбома или ссылку на него")
-    try:
-        alb = YMClient().album_with_tracks(aid)
-    except YMError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    alb = _fetch_album(album, album_id)
     return {"album": _album_brief(alb), "tracks": album_tracks(alb)}
 
 

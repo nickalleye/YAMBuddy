@@ -7,27 +7,22 @@
 """
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
+
+from .jsonstore import load_json, save_json
 
 _LIKED_FILENAME = "liked_albums.json"
 
 
 def default_liked_path() -> Path:
     """Лежит рядом с config.json (~/.config/yambuddy/ или %APPDATA%/YAMBuddy/)."""
-    from .config import default_config_path
+    from .jsonstore import data_path
 
-    return default_config_path().parent / _LIKED_FILENAME
+    return data_path(_LIKED_FILENAME)
 
 
 def _load(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    data = load_json(path, [])
     if isinstance(data, dict):
         data = data.get("albums") or []
     if not isinstance(data, list):
@@ -44,13 +39,4 @@ def load_liked(path: Path | None = None) -> list[dict]:
 def save_liked(albums: list[dict], path: Path | None = None) -> Path:
     """Перезаписывает снимок свежим списком (снятые лайки исчезают)."""
     p = Path(path) if path else default_liked_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        json.dumps({"albums": albums}, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    if os.name != "nt":
-        try:
-            os.chmod(p, 0o600)
-        except OSError:
-            pass
-    return p
+    return save_json(p, {"albums": albums})

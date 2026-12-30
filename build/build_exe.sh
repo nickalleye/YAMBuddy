@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
-# Сборка YAMBuddy.exe через YAMBuddy.spec (Windows).
-# Запуск из корня репозитория: ./build_exe.sh
-# Результат: dist/YAMBuddy.exe и dist/YAMBuddy-v<версия>.zip
+# Сборка YAMBuddy.exe через build/YAMBuddy.spec (Windows).
+# Запуск из любой папки: ./build/build_exe.sh
+# Результат: dist/YAMBuddy.exe и dist/YAMBuddy-v<версия>.zip (в корне репозитория)
 # Версия берётся из yambuddy/__init__.py.
 set -euo pipefail
-cd "$(dirname "$0")"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
 
 if [ -n "${PYTHON:-}" ]; then
   :
-elif [ -x ".venv/Scripts/python.exe" ]; then
-  PYTHON=".venv/Scripts/python.exe"
-elif [ -x ".venv/bin/python" ]; then
-  PYTHON=".venv/bin/python"
+elif [ -x "$ROOT/.venv/Scripts/python.exe" ]; then
+  PYTHON="$ROOT/.venv/Scripts/python.exe"
+elif [ -x "$ROOT/.venv/bin/python" ]; then
+  PYTHON="$ROOT/.venv/bin/python"
 else
   PYTHON="python"
 fi
 
-"$PYTHON" -m pip install -q -e . pyinstaller
-"$PYTHON" -m PyInstaller --noconfirm YAMBuddy.spec
+"$PYTHON" -m pip install -q -e "$ROOT" pyinstaller
+"$PYTHON" -m PyInstaller --noconfirm --distpath "$ROOT/dist" --workpath "$ROOT/build/pyinstaller" "$ROOT/build/YAMBuddy.spec"
 
 VERSION="$("$PYTHON" -c 'import yambuddy; print(yambuddy.__version__)')"
 

@@ -161,8 +161,10 @@ function selectedPlaylistTitle(sel) {
   return (opt.textContent || "").replace(/\s*\(\d+\s*тр\.\)$/, "").trim();
 }
 
-// заполняет списки выбора плейлистов одинаковыми опциями
-function fillPlaylistSelect(sel, data) {
+// заполняет списки выбора плейлистов одинаковыми опциями;
+// при keep=id сохраняет выбранный элемент (если он ещё есть)
+function fillPlaylistsInto(sel, data, { keep = true } = {}) {
+  const prev = keep ? sel.value : "";
   sel.innerHTML = "";
   (data.playlists || []).forEach((p) => {
     const opt = document.createElement("option");
@@ -176,6 +178,7 @@ function fillPlaylistSelect(sel, data) {
     opt.textContent = "— нет плейлистов —";
     sel.appendChild(opt);
   }
+  if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 
 function playlistTitle() {
@@ -190,12 +193,8 @@ function syncAddButton() {
 }
 
 async function loadPlaylists() {
-  const sel = $("#playlist");
-  const prev = sel.value; // выбранный плейлист, чтобы не скидывать на первый
   try {
-    fillPlaylistSelect(sel, await api("/api/playlists"));
-    // возвращаем прежний выбор, если такой плейлист ещё есть
-    if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    fillPlaylistsInto($("#playlist"), await api("/api/playlists"));
   } catch (e) {
     log("Плейлисты: " + e.message);
     if (/авториз|401|unauthorized/i.test(e.message)) updateAuthWarning(false);
@@ -233,33 +232,14 @@ function renderPlaylistPreview(data) {
     return;
   }
   tracks.forEach((t, i) => {
-    const row = document.createElement("div");
-    row.className = "pl-track";
-    const num = document.createElement("span");
-    num.className = "num";
-    num.textContent = i + 1;
-    row.appendChild(num);
-    const title = document.createElement("span");
-    title.className = "title";
-    title.textContent = t.title || `#${t.id}`;
-    row.appendChild(title);
-    if (t.version) {
-      const ver = document.createElement("span");
-      ver.className = "ver";
-      ver.textContent = `(${t.version})`;
-      row.appendChild(ver);
-    }
-    if (t.artists) {
-      const artists = document.createElement("span");
-      artists.className = "artists";
-      artists.textContent = `— ${t.artists}`;
-      row.appendChild(artists);
-    }
-    const dur = document.createElement("span");
-    dur.className = "dur";
-    dur.textContent = fmtDur(t.duration_ms);
-    row.appendChild(dur);
-    list.appendChild(row);
+    list.appendChild(trackRow(t, {
+      className: "pl-track",
+      index: i + 1,
+      withArtists: true,
+      artistsPrefix: "— ",
+      withDuration: true,
+      showExtra: false,
+    }));
   });
 }
 
@@ -313,6 +293,13 @@ function albumItem(a, extraText = "") {
 // ---------------------------------------------------------------- saved albums
 let savedAlbums = [];
 
+// фильтр по названию/артисту/id (регистронезависимо); пустой запрос — весь список
+function filterAlbums(albums, query) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return albums;
+  return albums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q));
+}
+
 // сохранённые альбомы: сворачиваемый блок, у каждой строки своя кнопка удаления
 function renderSaved() {
   const box = $("#saved-list");
@@ -320,9 +307,7 @@ function renderSaved() {
   if (!box) return;
   box.innerHTML = "";
   const q = ($("#saved-filter").value || "").trim().toLowerCase();
-  const albums = q
-    ? savedAlbums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q))
-    : savedAlbums;
+  const albums = filterAlbums(savedAlbums, q);
   if (count) count.textContent = savedAlbums.length ? `${savedAlbums.length} шт.` : "";
   if (!albums.length) {
     const hint = document.createElement("p");
@@ -420,9 +405,7 @@ function renderLiked() {
   const box = $("#liked-results");
   box.innerHTML = "";
   const q = ($("#liked-filter").value || "").trim().toLowerCase();
-  const albums = q
-    ? likedAlbums.filter((a) => `${a.title || ""} ${a.artists || ""} ${a.id}`.toLowerCase().includes(q))
-    : likedAlbums;
+  const albums = filterAlbums(likedAlbums, q);
   albums.forEach((a) => {
     const item = albumItem(a);
     item.addEventListener("click", () => selectAlbum(a));
@@ -498,6 +481,40 @@ let albumTracks = [];
 // помечать ли доп. треки: бейдж «доп.» и снятая галочка (настройка в конфиге)
 let showExtraMarks = true;
 
+// строка трека для превью плейлиста, истории и списка треков альбома.
+// opts: { withCheckbox, value, checked, onChange, index, className, showExtra, withArtists, artistsPrefix, withDuration }
+function trackRow(t, opts = {}) {
+  const isExtra = !!t.extra && (opts.showExtra ?? showExtraMarks);
+  const row = document.createElement(opts.withCheckbox ? "label" : "div");
+  row.className = (opts.className || "track") + (isExtra ? " extra" : "") + (t.available === false ? " unavailable" : "");
+
+  if (opts.withCheckbox) {
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = opts.value ?? t.id;
+    cb.checked = opts.checked ?? !isExtra;
+    if (opts.onChange) cb.addEventListener("change", opts.onChange);
+    row.appendChild(cb);
+  }
+  if (opts.index != null) {
+    row.appendChild(trackSpan("num", opts.index));
+  }
+
+  row.appendChild(trackSpan("title", t.title || `#${t.id}`));
+  if (t.version) row.appendChild(trackSpan("ver", ` (${t.version})`));
+  if (opts.withArtists && t.artists) row.appendChild(trackSpan("artists", (opts.artistsPrefix || "") + t.artists));
+  if (isExtra) row.appendChild(trackSpan("badge", "доп."));
+  if (opts.withDuration) row.appendChild(trackSpan("dur", fmtDur(t.duration_ms)));
+  return row;
+}
+
+function trackSpan(className, text) {
+  const span = document.createElement("span");
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
 function syncShowExtra() {
   const sel = $("#show-extra");
   if (sel) sel.value = showExtraMarks ? "1" : "0";
@@ -523,11 +540,17 @@ function parseAlbumInput() {
 }
 
 function selectedTrackIds() {
-  const ids = [];
-  document.querySelectorAll("#tracks-list input[type=checkbox]").forEach((cb) => {
-    if (cb.checked) ids.push(Number(cb.value));
+  return $$("#tracks-list input[type=checkbox]")
+    .filter((cb) => cb.checked)
+    .map((cb) => Number(cb.value));
+}
+
+// ставит/снимает все чекбоксы в контейнере; keepExtra — не трогать строки .extra
+function setAllCheckboxes(containerSelector, checked, { keepExtra = false } = {}) {
+  $$(`${containerSelector} input[type=checkbox]`).forEach((cb) => {
+    if (keepExtra && cb.closest(".extra")) return;
+    cb.checked = checked;
   });
-  return ids;
 }
 
 function updateTracksStatus() {
@@ -546,40 +569,12 @@ function renderTracks(tracks) {
   }
   box.style.display = "block";
   albumTracks.forEach((t) => {
-    const row = document.createElement("label");
-    const isExtra = !!t.extra && showExtraMarks;
-    row.className = "track" + (isExtra ? " extra" : "") + (t.available === false ? " unavailable" : "");
-
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = t.id;
-    cb.checked = !isExtra; // по умолчанию не берём доп. треки (если пометка включена)
-    cb.addEventListener("change", updateTracksStatus);
-    row.appendChild(cb);
-
-    const num = document.createElement("span");
-    num.className = "num";
-    num.textContent = t.index;
-    row.appendChild(num);
-
-    const title = document.createElement("span");
-    title.className = "title";
-    title.textContent = t.title;
-    row.appendChild(title);
-
-    if (t.version) {
-      const ver = document.createElement("span");
-      ver.className = "ver";
-      ver.textContent = ` (${t.version})`;
-      row.appendChild(ver);
-    }
-    if (isExtra) {
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.textContent = "доп.";
-      row.appendChild(badge);
-    }
-    list.appendChild(row);
+    list.appendChild(trackRow(t, {
+      className: "track",
+      withCheckbox: true,
+      index: t.index,
+      onChange: updateTracksStatus,
+    }));
   });
   updateTracksStatus();
 }
@@ -600,24 +595,18 @@ async function loadAlbumTracks() {
 }
 
 $("#btn-tracks-none").addEventListener("click", () => {
-  document.querySelectorAll("#tracks-list input[type=checkbox]").forEach((cb) => {
-    const row = cb.closest(".track");
-    cb.checked = !(row && row.classList.contains("extra"));
-  });
+  // снимаем всё, кроме строк .extra (у них галочка снята по умолчанию)
+  setAllCheckboxes("#tracks-list", false, { keepExtra: true });
   updateTracksStatus();
 });
 
 $("#btn-tracks-all").addEventListener("click", () => {
-  document.querySelectorAll("#tracks-list input[type=checkbox]").forEach((cb) => {
-    cb.checked = true;
-  });
+  setAllCheckboxes("#tracks-list", true);
   updateTracksStatus();
 });
 
 $("#btn-tracks-clear").addEventListener("click", () => {
-  document.querySelectorAll("#tracks-list input[type=checkbox]").forEach((cb) => {
-    cb.checked = false;
-  });
+  setAllCheckboxes("#tracks-list", false);
   updateTracksStatus();
 });
 
@@ -691,8 +680,7 @@ function syncHistoryAddButton() {
 async function loadHistoryPlaylists() {
   const sel = $("#history-playlist");
   try {
-    const data = await api("/api/playlists");
-    fillPlaylistSelect(sel, data);
+    fillPlaylistsInto(sel, await api("/api/playlists"));
   } catch (e) {
     log("Плейлисты для истории: " + e.message);
   }
@@ -744,27 +732,15 @@ function renderHistory(days) {
     });
     day.items.forEach((it) => {
       it.tracks.forEach((t) => {
-        const row = document.createElement("label");
-        row.className = "hist-track" + (t.extra ? " extra" : "") + (t.available === false ? " unavailable" : "");
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.value = `${t.id}:${t.album_id}`;
-        cb.checked = false;
-        cb.addEventListener("change", updateHistoryStatus);
-        row.appendChild(cb);
-        const title = document.createElement("span");
-        title.className = "title";
-        title.textContent = t.title || `#${t.id}`;
-        row.appendChild(title);
-        const artists = document.createElement("span");
-        artists.className = "artists";
-        artists.textContent = t.artists || "";
-        row.appendChild(artists);
-        const dur = document.createElement("span");
-        dur.className = "dur";
-        dur.textContent = fmtDur(t.duration_ms);
-        row.appendChild(dur);
-        itemsBox.appendChild(row);
+        itemsBox.appendChild(trackRow(t, {
+          className: "hist-track",
+          withCheckbox: true,
+          value: `${t.id}:${t.album_id}`,
+          checked: false,
+          onChange: updateHistoryStatus,
+          withArtists: true,
+          withDuration: true,
+        }));
       });
     });
     dayBox.appendChild(itemsBox);
@@ -840,12 +816,12 @@ $("#history-import-file").addEventListener("change", async (e) => {
 $("#btn-history-load").addEventListener("click", loadHistory);
 
 $("#btn-history-all").addEventListener("click", () => {
-  document.querySelectorAll("#history-box input[type=checkbox]").forEach((cb) => { cb.checked = true; });
+  setAllCheckboxes("#history-box", true);
   updateHistoryStatus();
 });
 
 $("#btn-history-none").addEventListener("click", () => {
-  document.querySelectorAll("#history-box input[type=checkbox]").forEach((cb) => { cb.checked = false; });
+  setAllCheckboxes("#history-box", false);
   updateHistoryStatus();
 });
 

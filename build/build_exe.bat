@@ -1,19 +1,20 @@
 @echo off
-rem Build YAMBuddy.exe via YAMBuddy.spec (Windows).
-rem Run from the repo root: .\build_exe.bat
-rem Output: dist\YAMBuddy.exe and dist\YAMBuddy-v<version>.zip
+rem Build YAMBuddy.exe via build\YAMBuddy.spec (Windows).
+rem Run from anywhere: build\build_exe.bat
+rem Output: dist\YAMBuddy.exe and dist\YAMBuddy-v<version>.zip (in repo root)
 rem Version is read from yambuddy\__init__.py.
 setlocal
-cd /d "%~dp0"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
+cd /d "%ROOT%"
 
-if exist ".venv\Scripts\python.exe" (
-    set "PYTHON=.venv\Scripts\python.exe"
+if exist "%ROOT%\.venv\Scripts\python.exe" (
+    set "PYTHON=%ROOT%\.venv\Scripts\python.exe"
 ) else (
     set "PYTHON=py"
 )
 
-"%PYTHON%" -m pip install -q -e . pyinstaller || exit /b 1
-"%PYTHON%" -m PyInstaller --noconfirm YAMBuddy.spec || exit /b 1
+"%PYTHON%" -m pip install -q -e "%ROOT%" pyinstaller || exit /b 1
+"%PYTHON%" -m PyInstaller --noconfirm --distpath "%ROOT%\dist" --workpath "%ROOT%\build\pyinstaller" "%ROOT%\build\YAMBuddy.spec" || exit /b 1
 
 for /f "delims=" %%v in ('%PYTHON% -c "import yambuddy; print(yambuddy.__version__)"') do set "VERSION=%%v"
 

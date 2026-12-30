@@ -251,6 +251,35 @@ def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
+def join_artists(artists: Iterable[dict] | None) -> str:
+    """Имена исполнителей через запятую."""
+    return ", ".join(
+        a.get("name", "") for a in (artists or []) if isinstance(a, dict) and a.get("name")
+    )
+
+
+def _playlist_item_track(item: dict) -> tuple[int | None, int | None, dict]:
+    """Разбирает элемент трека плейлиста (вложенный или плоский формат).
+
+    Возвращает (track_id, album_id, объект с полями трека); id могут
+    быть None, если в элементе их нет.
+    """
+    nested = item.get("track")
+    inner: dict[str, Any] = nested if isinstance(nested, dict) else item
+    tid = inner.get("realId") or inner.get("id") or item.get("id")
+    aid = (
+        inner.get("album_id")
+        or inner.get("albumId")
+        or item.get("album_id")
+        or item.get("albumId")
+    )
+    if not aid:
+        albums = inner.get("albums") or []
+        if albums and isinstance(albums[0], dict):
+            aid = albums[0].get("id")
+    return (int(tid) if tid else None, int(aid) if aid else None, inner)
+
+
 # ------------------------------------------------------------ разбор URL/ID
 _ALBUM_URL_RE = re.compile(r"/album/(\d+)")
 
@@ -306,9 +335,7 @@ def track_is_extra(track: dict) -> bool:
 def album_tracks(album: dict) -> list[dict]:
     """Плоский список треков альбома для UI (порядок сохраняется)."""
     album_id = int(album["id"])
-    artists_fallback = ", ".join(
-        x.get("name", "") for x in (album.get("artists") or []) if x.get("name")
-    )
+    artists_fallback = join_artists(album.get("artists"))
     out: list[dict] = []
     idx = 0
     for volume in album.get("volumes") or []:
@@ -317,9 +344,7 @@ def album_tracks(album: dict) -> list[dict]:
             if not tid:
                 continue
             idx += 1
-            artists = ", ".join(
-                a.get("name", "") for a in (track.get("artists") or []) if a.get("name")
-            ) or artists_fallback
+            artists = join_artists(track.get("artists")) or artists_fallback
             out.append(
                 {
                     "index": idx,
@@ -341,18 +366,9 @@ def _playlist_track_keys(playlist: dict) -> set[tuple[int, int]]:
     for item in playlist.get("tracks") or []:
         if not isinstance(item, dict):
             continue
-        # Полный плейлист отдаёт треки вложенно: item["track"] с полем albums[].id.
-        # Плоский формат (id + album_id/albumId) тоже поддерживаем.
-        nested = item.get("track")
-        inner: dict[str, Any] = nested if isinstance(nested, dict) else item
-        tid = inner.get("realId") or inner.get("id") or item.get("id")
-        aid = inner.get("album_id") or inner.get("albumId") or item.get("album_id") or item.get("albumId")
-        if not aid:
-            albums = inner.get("albums") or []
-            if albums and isinstance(albums[0], dict):
-                aid = albums[0].get("id")
+        tid, aid, _ = _playlist_item_track(item)
         if tid and aid:
-            keys.add((int(tid), int(aid)))
+            keys.add((tid, aid))
     return keys
 
 
@@ -507,29 +523,16 @@ def playlist_tracks(playlist: dict) -> list[dict]:
     for item in playlist.get("tracks") or []:
         if not isinstance(item, dict):
             continue
-        nested = item.get("track")
-        inner: dict[str, Any] = nested if isinstance(nested, dict) else item
-        tid = inner.get("realId") or inner.get("id") or item.get("id")
-        albums = inner.get("albums") or []
-        aid = (
-            inner.get("album_id")
-            or inner.get("albumId")
-            or item.get("album_id")
-            or item.get("albumId")
-            or (albums[0].get("id") if albums and isinstance(albums[0], dict) else None)
-        )
+        tid, aid, inner = _playlist_item_track(item)
         if not tid:
             continue
-        artists = ", ".join(
-            a.get("name", "") for a in (inner.get("artists") or []) if isinstance(a, dict) and a.get("name")
-        )
         out.append(
             {
-                "id": int(tid),
-                "album_id": int(aid) if aid else None,
+                "id": tid,
+                "album_id": aid,
                 "title": inner.get("title") or "",
                 "version": inner.get("version") or "",
-                "artists": artists,
+                "artists": join_artists(inner.get("artists")),
                 "duration_ms": inner.get("durationMs") or 0,
             }
         )
@@ -568,9 +571,7 @@ def history_tracks(history_tabs: list[dict]) -> list[dict]:
                 if not tid or not aid:
                     continue
                 fm = data.get("fullModel") or {}
-                artists = ", ".join(
-                    a.get("name", "") for a in (fm.get("artists") or []) if a.get("name")
-                )
+                artists = join_artists(fm.get("artists"))
                 artist_covers = {
                     a.get("name", ""): cover_url(a.get("cover"), "200x200")
                     for a in (fm.get("artists") or [])

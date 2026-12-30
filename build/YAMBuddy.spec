@@ -1,15 +1,17 @@
 # -*- mode: python -*-
 # Spec-файл PyInstaller для YAMBuddy (Windows).
 #
-# Каноничная сборка (из корня репозитория, Windows):
-#   .\build_exe.bat          (PowerShell)
-#   build_exe.bat            (cmd)
+# Каноничная сборка (Windows):
+#   .\build\build_exe.bat    (PowerShell)
+#   build\build_exe.bat      (cmd)
 #   -> dist\YAMBuddy\YAMBuddy.exe + dist\YAMBuddy-v<версия>.zip
 #
 # Эквивалент в git-bash / WSL (там, где доступен bash):
-#   ./build_exe.sh
+#   ./build/build_exe.sh
 #
-# Сам spec напрямую (py -m PyInstaller --noconfirm YAMBuddy.spec) не используйте:
+# Скрипты сами вызывают PyInstaller с этим spec и запускаются из любой папки.
+#
+# Сам spec напрямую (py -m PyInstaller --noconfirm build\YAMBuddy.spec) не используйте:
 # он соберёт только dist\YAMBuddy.exe и не создаст zip.
 #
 # В архив exe попадает внутри папки YAMBuddy: YAMBuddy\YAMBuddy.exe
@@ -25,12 +27,13 @@ from pathlib import Path
 from PyInstaller.building.api import EXE, PYZ  # type: ignore[import-not-found]
 from PyInstaller.building.build_main import Analysis  # type: ignore[import-not-found]
 
-ROOT = Path(globals().get("SPECPATH") or os.getcwd())  # каталог, где лежит этот spec
+BUILD_DIR = Path(globals().get("SPECPATH") or os.getcwd())  # каталог build/ с этим spec
+ROOT = BUILD_DIR.parent  # корень репозитория
 
 block_cipher = None
 
 a = Analysis(
-    [str(ROOT / "launcher.py")],
+    [str(BUILD_DIR / "launcher.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=[
