@@ -447,3 +447,162 @@ def test_api_config_exposes_version_not_token(tmp_path, monkeypatch):
     assert body["config"]["uid"] == "42"
     # сам токен в ответ не попадает
     assert "SECRET" not in resp.text
+
+
+def test_api_create_playlist(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr(config, "default_config_path", lambda: cfg_file)
+    cfg = config.load_config()
+    cfg.token = "T"
+    cfg.uid = "42"
+    config.save_config(cfg)
+
+    calls = []
+
+    def fake_create(self, title, visibility="private"):
+        calls.append((title, visibility))
+        return {"kind": 777, "title": title, "trackCount": 0, "revision": 1, "visibility": visibility}
+
+    monkeypatch.setattr(api.YMClient, "create_playlist", fake_create)
+    client = TestClient(api.app)
+
+    # пустое название — 400, без обращения к API
+    assert client.post("/api/playlists", json={"title": "   "}).status_code == 400
+    assert calls == []
+
+    resp = client.post("/api/playlists", json={"title": "  Новый  "})
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "kind": 777,
+        "title": "Новый",
+        "track_count": 0,
+        "revision": 1,
+        "visibility": "private",
+    }
+    assert calls == [("Новый", "private")]
+
+    # неизвестная видимость не прокидывается как есть
+    resp = client.post("/api/playlists", json={"title": "X", "visibility": "hack"})
+    assert resp.status_code == 200 and calls[-1] == ("X", "private")
+
+
+def test_api_create_playlist_requires_token(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_path", lambda: tmp_path / "config.json")
+    resp = TestClient(api.app).post("/api/playlists", json={"title": "X"})
+    assert resp.status_code == 401
+
+
+def test_api_settings_theme(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr(config, "default_config_path", lambda: cfg_file)
+    client = TestClient(api.app)
+
+    # по умолчанию — стандартная схема
+    assert client.get("/api/config").json()["config"]["theme"] == ""
+
+    resp = client.put("/api/settings", json={"theme": "yandex"})
+    assert resp.status_code == 200 and resp.json()["theme"] == "yandex"
+    assert client.get("/api/config").json()["config"]["theme"] == "yandex"
+    assert config.load_config().theme == "yandex"
+
+    # неизвестная тема сбрасывается на стандартную; None — не меняет
+    assert client.put("/api/settings", json={"theme": "hack"}).json()["theme"] == ""
+    client.put("/api/settings", json={"theme": "yandex"})
+    assert client.put("/api/settings", json={}).json()["theme"] == "yandex"
+
+
+def test_history_cache_refreshes_track_flags_on_merge(tmp_path):
+    from yambuddy.history_cache import merge_history
+
+    p = tmp_path / "history.json"
+
+    def day(date, tracks):
+        return {"date": date, "items": [{"tracks": tracks}]}
+
+    # в архиве старый день: у Intro ошибочно extra=true, и есть трек T9, которого API уже не отдаёт
+    old = day("2026-12-29", [
+        {"id": 1, "album_id": 10, "title": "Intro", "version": "", "extra": True},
+        {"id": 9, "album_id": 10, "title": "T9", "version": "Live", "extra": True},
+    ])
+    merge_history([old], p)
+
+    # свежий ответ: Intro теперь обычный трек; T9 отсутствует (день урезан API)
+    fresh = day("2026-12-29", [
+        {"id": 1, "album_id": 10, "title": "Intro", "version": "", "extra": False},
+    ])
+    out = merge_history([fresh], p)
+    tracks = out[0]["items"][0]["tracks"]
+    # старый трек не потерян, но известные свежие флаги подтянулись
+    assert [t["id"] for t in tracks] == [1, 9]
+    assert tracks[0]["extra"] is False
+    # у трека, которого нет в свежем ответе, флаги не трогаем
+    assert tracks[1]["extra"] is True and tracks[1]["version"] == "Live"
+
+
+def test_api_rename_and_delete_playlist(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr(config, "default_config_path", lambda: cfg_file)
+    cfg = config.load_config()
+    cfg.token = "T"
+    cfg.uid = "42"
+    config.save_config(cfg)
+
+    calls = []
+
+    def fake_rename(self, kind, name):
+        calls.append(("rename", kind, name))
+        return {"kind": kind, "title": name, "trackCount": 0, "revision": 1}
+
+    def fake_delete(self, kind):
+        calls.append(("delete", kind))
+        return True
+
+    monkeypatch.setattr(api.YMClient, "rename_playlist", fake_rename)
+    monkeypatch.setattr(api.YMClient, "delete_playlist", fake_delete)
+    client = TestClient(api.app)
+
+    # переименование: пустое название / без плейлиста — 400
+    assert client.post("/api/playlists/rename", json={"playlist_kind": 5, "title": "  "}).status_code == 400
+    assert client.post("/api/playlists/rename", json={"title": "X"}).status_code == 400
+    resp = client.post("/api/playlists/rename", json={"playlist_kind": 5, "title": "  Новое  "})
+    assert resp.status_code == 200 and resp.json()["title"] == "Новое"
+    assert calls[-1] == ("rename", 5, "Новое")
+
+    # удаление требует confirm
+    assert client.post("/api/playlists/delete", json={"playlist_kind": 5}).status_code == 400
+    assert client.post("/api/playlists/delete", json={"confirm": True}).status_code == 400
+    resp = client.post("/api/playlists/delete", json={"playlist_kind": 5, "confirm": True})
+    assert resp.status_code == 200 and resp.json() == {"deleted": True, "kind": 5}
+    assert calls[-1] == ("delete", 5)
+
+
+def test_delete_playlist_response_shape():
+    from yambuddy.ym import YMClient
+
+    class Fake(YMClient):
+        def _request(self, method, url, auth=True, **kwargs):  # type: ignore[override]
+            return {"result": "ok"}
+
+    assert Fake(token="x", uid="1").delete_playlist(5) is True
+
+    class FakeBad(YMClient):
+        def _request(self, method, url, auth=True, **kwargs):  # type: ignore[override]
+            return {"result": "error"}
+
+    assert FakeBad(token="x", uid="1").delete_playlist(5) is False

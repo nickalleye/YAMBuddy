@@ -33,6 +33,7 @@ from .ym import (
     parse_album_id,
     playlist_existing_keys,
     playlist_tracks,
+    track_is_extra,
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -52,6 +53,7 @@ class ConfigPayload(BaseModel):
 class SettingsPayload(BaseModel):
     stats_default: str = ""  # compact | extended | large
     show_extra: bool | None = None  # помечать доп. треки (None = не менять)
+    theme: str | None = None  # "" (стандартная) | "yandex" (None = не менять)
 
 
 class AddPayload(BaseModel):
@@ -61,6 +63,17 @@ class AddPayload(BaseModel):
     skip_existing: bool = True
     at_end: bool = True
     track_ids: list[int] | None = None
+
+
+class CreatePlaylistPayload(BaseModel):
+    title: str = ""
+    visibility: str = "private"
+
+
+class PlaylistPayload(BaseModel):
+    playlist_kind: int | str | None = None
+    title: str = ""  # для переименования
+    confirm: bool = False  # для удаления
 
 
 # ============================================================
@@ -122,6 +135,7 @@ def get_config() -> dict:
             "uid": cfg.uid,
             "stats_default": cfg.stats_default,
             "show_extra": cfg.show_extra,
+            "theme": cfg.theme,
         },
         "have_token": bool(cfg.token),
         "path": cfg.path,
@@ -147,11 +161,14 @@ def put_settings(payload: SettingsPayload) -> dict:
         )
     if payload.show_extra is not None:
         cfg.show_extra = payload.show_extra
+    if payload.theme is not None:
+        cfg.theme = payload.theme if payload.theme in ("", "yandex") else ""
     p = save_config(cfg)
     return {
         "saved": True,
         "stats_default": cfg.stats_default,
         "show_extra": cfg.show_extra,
+        "theme": cfg.theme,
         "path": str(p),
     }
 
@@ -424,6 +441,7 @@ def _fill_history_titles(client: YMClient, days: list[dict]) -> None:
                     continue
                 t["title"] = r.get("title") or ""
                 t["version"] = r.get("version") or ""
+                t["extra"] = track_is_extra(r)
                 artists_raw = r.get("artists") or []
                 t["artists"] = ", ".join(
                     a.get("name", "") for a in artists_raw if a.get("name")
@@ -528,6 +546,65 @@ def playlists() -> dict:
             }
         )
     return {"playlists": out, "uid": cfg.uid}
+
+
+@app.post("/api/playlists")
+def create_playlist(payload: CreatePlaylistPayload) -> dict:
+    """Создать новый плейлист в аккаунте пользователя."""
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Введите название плейлиста")
+    visibility = payload.visibility if payload.visibility in ("private", "public") else "private"
+    _cfg, client = _require_client()
+    try:
+        pl = client.create_playlist(title, visibility)
+    except YMError as e:
+        raise _http_error(e)
+    return {
+        "kind": pl.get("kind"),
+        "title": pl.get("title") or title,
+        "track_count": pl.get("trackCount") or 0,
+        "revision": pl.get("revision"),
+        "visibility": pl.get("visibility") or visibility,
+    }
+
+
+@app.post("/api/playlists/rename")
+def rename_playlist_endpoint(payload: PlaylistPayload) -> dict:
+    """Переименовать выбранный плейлист."""
+    if payload.playlist_kind in (None, ""):
+        raise HTTPException(status_code=400, detail="Выберите плейлист")
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Введите название плейлиста")
+    _cfg, client = _require_client()
+    try:
+        pl = client.rename_playlist(payload.playlist_kind, title)
+    except YMError as e:
+        raise _http_error(e)
+    return {
+        "kind": pl.get("kind") or payload.playlist_kind,
+        "title": pl.get("title") or title,
+        "track_count": pl.get("trackCount") or 0,
+        "revision": pl.get("revision"),
+    }
+
+
+@app.post("/api/playlists/delete")
+def delete_playlist_endpoint(payload: PlaylistPayload) -> dict:
+    """Удалить выбранный плейлист (требует confirm=true)."""
+    if payload.playlist_kind in (None, ""):
+        raise HTTPException(status_code=400, detail="Выберите плейлист")
+    if not payload.confirm:
+        raise HTTPException(status_code=400, detail="Нужно подтверждение")
+    _cfg, client = _require_client()
+    try:
+        ok = client.delete_playlist(payload.playlist_kind)
+    except YMError as e:
+        raise _http_error(e)
+    if not ok:
+        raise HTTPException(status_code=502, detail="Яндекс не подтвердил удаление плейлиста")
+    return {"deleted": True, "kind": payload.playlist_kind}
 
 
 # ============================================================

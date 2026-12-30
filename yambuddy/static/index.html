@@ -87,6 +87,20 @@
     <section id="tab-auth" class="tab">
       <h2>Настройки</h2>
 
+      <h3>Цветовая схема</h3>
+      <div class="settings-row">
+        <p class="hint">
+          Оформление интерфейса. «Чёрно-жёлтая» — альтернативная схема в цветах
+          Яндекс Музыки.
+        </p>
+        <label class="stats-mode-switch" title="Цветовая схема">
+          <select id="theme">
+            <option value="">Стандартная</option>
+            <option value="yandex">Чёрно-жёлтая</option>
+          </select>
+        </label>
+      </div>
+
       <h3>Отображение статистики по умолчанию</h3>
       <div class="settings-row">
         <p class="hint">
@@ -205,6 +219,9 @@
         <div class="row">
           <span class="pl-select-row pl-inline">
             <select id="playlist"></select>
+            <button id="btn-playlist-create" class="secondary" type="button" title="Создать новый плейлист">+</button>
+            <button id="btn-playlist-rename" class="secondary" type="button" title="Переименовать выбранный плейлист">✎</button>
+            <button id="btn-playlist-delete" class="secondary" type="button" title="Удалить выбранный плейлист">🗑</button>
             <button id="btn-playlist-refresh" class="secondary" type="button" title="Обновить список плейлистов">⟳</button>
           </span>
           <button id="btn-add">Добавить в плейлист</button>

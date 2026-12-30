@@ -224,6 +224,27 @@ class YMClient:
         )
         return (data or {}).get("result") or {}
 
+    def rename_playlist(self, kind: int | str, name: str) -> dict:
+        if not self.uid:
+            self.fetch_uid()
+        data = self._request(
+            "POST",
+            f"{API_BASE}/users/{self.uid}/playlists/{kind}/name",
+            data={"value": name},
+        )
+        return (data or {}).get("result") or {}
+
+    def delete_playlist(self, kind: int | str) -> bool:
+        if not self.uid:
+            self.fetch_uid()
+        data = self._request(
+            "POST",
+            f"{API_BASE}/users/{self.uid}/playlists/{kind}/delete",
+        )
+        if isinstance(data, dict):
+            return data.get("result") == "ok"
+        return data == "ok"
+
     def clear_playlist(self, kind: int | str) -> tuple[int, str]:
         """Удаляет все треки плейлиста. Возвращает (сколько удалено, название)."""
         if not self.uid:

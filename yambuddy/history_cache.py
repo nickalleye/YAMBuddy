@@ -92,7 +92,16 @@ def _fingerprint(day: dict) -> list:
     out = []
     for it in day.get("items") or []:
         for t in it.get("tracks") or []:
-            out.append((t.get("id"), t.get("album_id"), t.get("title"), t.get("artists")))
+            out.append(
+                (
+                    t.get("id"),
+                    t.get("album_id"),
+                    t.get("title"),
+                    t.get("artists"),
+                    t.get("version"),
+                    t.get("extra"),
+                )
+            )
     return out
 
 
@@ -144,10 +153,25 @@ def _merge_day(old: dict, new: dict) -> dict:
     API Яндекса со временем урезает старые дни: тот же день может прийти
     с меньшим числом треков. Такой ответ не должен затирать архив -- берём
     старую версию, если в ней есть треки, которых в новой нет.
+    Уже известные треки в оставшейся (старой) версии тем не менее обновляем
+    из свежих данных, если они там есть: иначе в архиве навсегда застревают
+    устаревшие поля (например `extra`).
     """
-    if _day_keys(old) - _day_keys(new):
-        return old
-    return new
+    if not (_day_keys(old) - _day_keys(new)):
+        return new
+    fresh_by_key = {
+        (t.get("id"), t.get("album_id")): t
+        for it in new.get("items") or []
+        for t in it.get("tracks") or []
+    }
+    for it in old.get("items") or []:
+        for t in it.get("tracks") or []:
+            fresh = fresh_by_key.get((t.get("id"), t.get("album_id")))
+            if fresh:
+                for key in ("title", "artists", "version", "duration_ms", "extra", "available"):
+                    if key in fresh:
+                        t[key] = fresh[key]
+    return old
 
 
 def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:

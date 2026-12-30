@@ -69,6 +69,8 @@ async function loadConfig() {
   // пометка доп. треков (по умолчанию — включена)
   showExtraMarks = !data.config || data.config.show_extra !== false;
   syncShowExtra();
+  applyTheme(data.config ? data.config.theme : "");
+  syncThemeSelect();
   const sd = data.config && data.config.stats_default;
   if (["compact", "extended", "large"].includes(sd)) {
     statsDefaultView = sd;
@@ -192,9 +194,13 @@ function syncAddButton() {
   btn.textContent = t ? `Добавить в «${t}»` : "Добавить в плейлист";
 }
 
-async function loadPlaylists() {
+async function loadPlaylists(selectKind = null) {
+  const sel = $("#playlist");
   try {
-    fillPlaylistsInto($("#playlist"), await api("/api/playlists"));
+    fillPlaylistsInto(sel, await api("/api/playlists"));
+    if (selectKind != null && [...sel.options].some((o) => o.value === String(selectKind))) {
+      sel.value = String(selectKind);
+    }
   } catch (e) {
     log("Плейлисты: " + e.message);
     if (/авториз|401|unauthorized/i.test(e.message)) updateAuthWarning(false);
@@ -206,6 +212,69 @@ async function loadPlaylists() {
 $("#btn-playlist-refresh").addEventListener("click", () => {
   loadPlaylists();
   loadPlaylistPreview();
+});
+
+$("#btn-playlist-create").addEventListener("click", async () => {
+  const title = window.prompt("Название нового плейлиста:");
+  if (title === null) return;
+  const name = title.trim();
+  if (!name) { log("Введите название плейлиста"); return; }
+  clearLog();
+  try {
+    const pl = await api("/api/playlists", { method: "POST", body: JSON.stringify({ title: name }) });
+    log(`Плейлист «${pl.title}» создан (kind ${pl.kind})`);
+    await loadPlaylists(pl.kind);
+    await loadPlaylistPreview();
+    await loadHistoryPlaylists();
+  } catch (e) {
+    log("Создание плейлиста: " + e.message);
+  }
+});
+
+$("#btn-playlist-rename").addEventListener("click", async () => {
+  const sel = $("#playlist");
+  const kind = sel.value;
+  if (!kind) { log("Выберите плейлист"); return; }
+  const cur = selectedPlaylistTitle(sel);
+  const title = window.prompt("Новое название плейлиста:", cur);
+  if (title === null) return;
+  const name = title.trim();
+  if (!name) { log("Введите название плейлиста"); return; }
+  if (name === cur) return;
+  clearLog();
+  try {
+    const pl = await api("/api/playlists/rename", {
+      method: "POST",
+      body: JSON.stringify({ playlist_kind: kind, title: name }),
+    });
+    log(`Плейлист переименован: «${pl.title}»`);
+    await loadPlaylists(kind);
+    await loadPlaylistPreview();
+    await loadHistoryPlaylists();
+  } catch (e) {
+    log("Переименование: " + e.message);
+  }
+});
+
+$("#btn-playlist-delete").addEventListener("click", async () => {
+  const sel = $("#playlist");
+  const kind = sel.value;
+  if (!kind) { log("Выберите плейлист"); return; }
+  const title = selectedPlaylistTitle(sel) || kind;
+  if (!window.confirm(`Удалить плейлист «${title}»?\nВсе его треки тоже будут удалены. Это действие нельзя отменить.`)) return;
+  clearLog();
+  try {
+    await api("/api/playlists/delete", {
+      method: "POST",
+      body: JSON.stringify({ playlist_kind: kind, confirm: true }),
+    });
+    log(`Плейлист «${title}» удалён`);
+    await loadPlaylists();
+    await loadPlaylistPreview();
+    await loadHistoryPlaylists();
+  } catch (e) {
+    log("Удаление плейлиста: " + e.message);
+  }
 });
 
 // ---------------------------------------------------------------- playlist tracks preview
@@ -519,6 +588,29 @@ function syncShowExtra() {
   const sel = $("#show-extra");
   if (sel) sel.value = showExtraMarks ? "1" : "0";
 }
+
+// цветовая схема: "" — стандартная, "yandex" — чёрно-жёлтая (хранится в конфиге)
+const THEMES = ["", "yandex"];
+function applyTheme(theme) {
+  const t = THEMES.includes(theme) ? theme : "";
+  if (t) document.body.dataset.theme = t;
+  else delete document.body.dataset.theme;
+}
+
+function syncThemeSelect() {
+  const sel = $("#theme");
+  if (sel) sel.value = document.body.dataset.theme || "";
+}
+
+$("#theme").addEventListener("change", async (e) => {
+  const v = THEMES.includes(e.target.value) ? e.target.value : "";
+  applyTheme(v);
+  try {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ theme: v }) });
+  } catch (err) {
+    log("Настройки: " + err.message);
+  }
+});
 
 $("#show-extra").addEventListener("change", async (e) => {
   showExtraMarks = e.target.value === "1";
@@ -1097,7 +1189,9 @@ syncStatsDefaultBtns();
 
 // ---------------------------------------------------------------- init
 restoreTab();
-loadConfig().then(() => {
+loadConfig().then((cfg) => {
+  // без авторизации показываем экран «Настройки» сразу, а не вкладку добавления
+  if (cfg && !cfg.have_token) showTab("auth", false);
   loadPlaylists().then(() => loadPlaylistPreview());
   loadHistoryPlaylists();
 });

@@ -20,6 +20,7 @@ class Config:
     uid: str = ""
     stats_default: str = ""  # compact | extended | large (пусто = по умолчанию)
     show_extra: bool = True  # помечать доп. треки (бейдж «доп.» и снятая галочка)
+    theme: str = ""  # цветовая схема: пусто = стандартная, yandex = чёрно-жёлтая
     path: str = ""
 
     def to_dict(self) -> dict:
@@ -34,6 +35,7 @@ class Config:
             uid=str(data.get("uid") or ""),
             stats_default=str(data.get("stats_default") or ""),
             show_extra=bool(data.get("show_extra", True)),
+            theme=str(data.get("theme") or ""),
         )
 
 
