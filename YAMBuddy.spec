@@ -1,10 +1,18 @@
 # -*- mode: python -*-
-# Spec-файл PyInstaller для YAMBuddy.
+# Spec-файл PyInstaller для YAMBuddy (Windows).
 #
-# Сборка из Windows (PowerShell / cmd), из корня репозитория:
-#   py -m pip install pyinstaller
-#   py -m PyInstaller --noconfirm YAMBuddy.spec
-# Готовый файл: dist\YAMBuddy.exe
+# Каноничная сборка (из корня репозитория, Windows):
+#   .\build_exe.bat          (PowerShell)
+#   build_exe.bat            (cmd)
+#   -> dist\YAMBuddy.exe + dist\YAMBuddy-v<версия>.zip
+#
+# Эквивалент в git-bash / WSL (там, где доступен bash):
+#   ./build_exe.sh
+#
+# Сам spec напрямую (py -m PyInstaller --noconfirm YAMBuddy.spec) не используйте:
+# он соберёт только dist\YAMBuddy.exe и не создаст zip.
+#
+# Версия берётся из yambuddy/__init__.py (__version__).
 
 import os
 from pathlib import Path
