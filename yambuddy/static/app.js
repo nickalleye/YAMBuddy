@@ -1114,4 +1114,4 @@ loadConfig().then(() => {
   loadHistoryPlaylists();
 });
 loadSaved();
-$("#version").textContent = "v0.1.0";
+$("#version").textContent = "v0.1.0-beta";

@@ -13,3 +13,11 @@ __pycache__/
 # Сборка exe (PyInstaller)
 build/
 dist/
+
+# Локальные данные пользователя (на случай, если окажутся в репе)
+history.json
+history.backup.json
+liked_albums.json
+saved_albums.json
+config.json
+yambuddy-history-*.json
