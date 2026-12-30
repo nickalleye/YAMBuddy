@@ -346,6 +346,34 @@ def test_history_backup_restores_when_main_file_lost(tmp_path, monkeypatch):
     assert not (tmp_path / "src" / "history.backup.json").exists()
 
 
+def test_import_history_merges_and_validates(tmp_path):
+    import json
+
+    from yambuddy.history_cache import import_history, load_history
+
+    p = tmp_path / "history.json"
+    def day(d):
+        return {"date": d, "items": [{"tracks": [{"id": 1, "album_id": 1}]}]}
+
+    # формат экспорта {"days": [...]} — новые дни добавляются
+    total = import_history(json.dumps({"days": [day("2026-12-20")]}), p)
+    assert total == 1
+    # тот же день перезаписывается, другой добавляется
+    total = import_history(json.dumps([day("2026-12-20"), day("2026-12-21")]), p)
+    assert total == 2
+    assert [d["date"] for d in load_history(p)] == ["2026-12-21", "2026-12-20"]
+
+    # мусор — понятная ошибка, архив не теряется
+    for bad in (b"not json", b'{"days": 5}', b'{"days": []}'):
+        try:
+            import_history(bad, p)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"должно быть ValueError для {bad!r}")
+    assert len(load_history(p)) == 2
+
+
 def test_liked_cache_overwrites_snapshot(tmp_path):
     from yambuddy.liked_cache import load_liked, save_liked
 

@@ -4,19 +4,20 @@
 """
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 import time
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
 from .config import load_config, save_config
-from .history_cache import merge_history
+from .history_cache import default_history_path, import_history, load_history, merge_history
 from .liked_cache import load_liked, save_liked
 from .saved import list_saved, remove_album, save_album
 from .ym import (
@@ -299,6 +300,39 @@ def history(limit_days: int = 14) -> dict:
         all_days = all_days[: max(0, limit_days)]
     total = sum(len(it["tracks"]) for d in all_days for it in d["items"])
     return {"days": all_days, "tracks_total": total}
+
+
+# ============================================================
+# Экспорт/импорт локального архива истории
+# ============================================================
+@app.get("/api/history/export")
+def history_export() -> Response:
+    """Отдать локальный архив истории как файл (для переноса на другую машину)."""
+    days = load_history()
+    if not days:
+        raise HTTPException(status_code=404, detail="История пуста — экспортировать нечего")
+    body = json.dumps({"days": days}, ensure_ascii=False, indent=1)
+    stamp = time.strftime("%Y-%m-%d")
+    return Response(
+        content=body,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="yambuddy-history-{stamp}.json"'},
+    )
+
+
+@app.post("/api/history/import")
+async def history_import(request: Request) -> dict:
+    """Залить ранее экспортированный файл истории: дни сливаются с текущим архивом."""
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Пустой файл")
+    try:
+        total = import_history(raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось записать архив: {e}")
+    return {"days_total": total, "path": str(default_history_path())}
 
 
 # ============================================================

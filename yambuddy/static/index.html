@@ -116,6 +116,22 @@
         </label>
       </div>
 
+      <h3>Локальная история прослушиваний</h3>
+      <div class="settings-row">
+        <p class="hint">
+          История копится в локальном файле. Экспортируйте её, чтобы перенести на
+          другую машину, или загрузите ранее сохранённый файл — дни добавятся к текущему архиву.
+        </p>
+        <span class="history-io">
+          <button id="btn-history-export" class="secondary" type="button">Экспортировать историю</button>
+          <label class="secondary file-btn" title="Загрузить ранее экспортированный файл истории">
+            Загрузить из файла
+            <input id="history-import-file" type="file" accept=".json,application/json" hidden />
+          </label>
+        </span>
+      </div>
+      <p id="history-io-status" class="status"></p>
+
       <h3>Подключение к Яндекс Музыке</h3>
       <p class="hint">
         Нажмите «Войти» — появится код (8 символов) и ссылка <b>ya.ru/device</b>.
@@ -166,7 +182,7 @@
       </details>
       <details id="liked-box" class="liked-box">
         <summary>
-          <span>Любимые альбомы (Яндекс Музыка)</span>
+          <span>Любимые альбомы</span>
           <span id="liked-count" class="status"></span>
           <button id="btn-liked-load" class="secondary" type="button" title="Загрузить любимые альбомы">⟳ Загрузить</button>
         </summary>

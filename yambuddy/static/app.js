@@ -755,6 +755,58 @@ async function loadHistory() {
   }
 }
 
+// ---------------------------------------------------------------- history export/import
+$("#btn-history-export").addEventListener("click", async () => {
+  const st = $("#history-io-status");
+  st.textContent = "Готовлю файл...";
+  try {
+    const res = await fetch("/api/history/export");
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try { detail = (await res.json()).detail || detail; } catch (_) {}
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    // имя файла из Content-Disposition, иначе дата
+    const cd = res.headers.get("Content-Disposition") || "";
+    const m = /filename="?([^";]+)"?/.exec(cd);
+    const name = m ? m[1] : `yambuddy-history-${new Date().toISOString().slice(0, 10)}.json`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    st.textContent = `Файл сохранён: ${name}`;
+    log(`Экспорт истории: ${name}`);
+  } catch (e) {
+    st.textContent = "Ошибка экспорта: " + e.message;
+    log("Экспорт истории: " + e.message);
+  }
+});
+
+$("#history-import-file").addEventListener("change", async (e) => {
+  const file = e.target.files && e.target.files[0];
+  e.target.value = ""; // чтобы повторный выбор того же файла сработал
+  if (!file) return;
+  const st = $("#history-io-status");
+  st.textContent = `Загружаю ${file.name}...`;
+  try {
+    const raw = await file.text();
+    const data = await api("/api/history/import", { method: "POST", body: raw });
+    st.textContent = `Импорт выполнен: дней в архиве — ${data.days_total}`;
+    log(`Импорт истории: дней в архиве ${data.days_total}`);
+    // если история открыта — перечитаем из архива
+    historyDays = [];
+    if ($("#tab-history").classList.contains("active")) loadHistory();
+  } catch (err) {
+    st.textContent = "Ошибка импорта: " + err.message;
+    log("Импорт истории: " + err.message);
+  }
+});
+
 $("#btn-history-load").addEventListener("click", loadHistory);
 
 $("#btn-history-all").addEventListener("click", () => {

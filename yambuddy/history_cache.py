@@ -121,6 +121,28 @@ def load_history(path: Path | None = None) -> list[dict]:
     return [days[k] for k in sorted(days, reverse=True)]
 
 
+def import_history(raw: str | bytes, path: Path | None = None) -> int:
+    """Добавляет дни из экспортированного файла в архив.
+
+    Принимает тот же формат, что отдаёт экспорт ({"days": [...]} или список
+    дней). Дни сливаются с текущими: новые добавляются, существующие с той же
+    датой заменяются импортированными. Возвращает число дней в итоговом архиве.
+    """
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Не JSON: {e.msg}") from e
+    days = data.get("days") if isinstance(data, dict) else data
+    if not isinstance(days, list):
+        raise ValueError("В файле нет списка дней истории")
+    fresh = [d for d in days if isinstance(d, dict) and d.get("date")]
+    if not fresh:
+        raise ValueError("В файле нет ни одного дня истории")
+    return len(merge_history(fresh, path))
+
+
 def merge_history(fresh: list[dict], path: Path | None = None) -> list[dict]:
     """Мержит свежие дни от API в архив и возвращает объединённую историю.
 
