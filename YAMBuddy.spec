@@ -4,13 +4,15 @@
 # Каноничная сборка (из корня репозитория, Windows):
 #   .\build_exe.bat          (PowerShell)
 #   build_exe.bat            (cmd)
-#   -> dist\YAMBuddy.exe + dist\YAMBuddy-v<версия>.zip
+#   -> dist\YAMBuddy\YAMBuddy.exe + dist\YAMBuddy-v<версия>.zip
 #
 # Эквивалент в git-bash / WSL (там, где доступен bash):
 #   ./build_exe.sh
 #
 # Сам spec напрямую (py -m PyInstaller --noconfirm YAMBuddy.spec) не используйте:
 # он соберёт только dist\YAMBuddy.exe и не создаст zip.
+#
+# В архив exe попадает внутри папки YAMBuddy: YAMBuddy\YAMBuddy.exe
 #
 # Версия берётся из yambuddy/__init__.py (__version__).
 

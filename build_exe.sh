@@ -22,9 +22,14 @@ fi
 VERSION="$("$PYTHON" -c 'import yambuddy; print(yambuddy.__version__)')"
 
 ARCHIVE="dist/YAMBuddy-v${VERSION}.zip"
+STAGE="dist/YAMBuddy"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -f "dist/YAMBuddy.exe" "$STAGE/YAMBuddy.exe"
 rm -f "$ARCHIVE"
-"$PYTHON" -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.write(sys.argv[2], "YAMBuddy.exe"); z.close()' \
-  "$ARCHIVE" "dist/YAMBuddy.exe"
+"$PYTHON" -c 'import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); z.write(sys.argv[2], os.path.join("YAMBuddy", "YAMBuddy.exe")); z.close()' \
+  "$ARCHIVE" "$STAGE/YAMBuddy.exe"
 
 echo "Готово: dist/YAMBuddy.exe"
+echo "Папка:  $STAGE/YAMBuddy.exe"
 echo "Архив:  $ARCHIVE"
