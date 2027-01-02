@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__
+from . import config, users
 from .config import Config, load_config, save_config
 from .history_cache import default_history_path, import_history, load_history, merge_history
 from .liked_cache import load_liked, save_liked
@@ -41,6 +43,100 @@ ASSETS_DIR = Path(__file__).parent.parent / "assets"
 
 app = FastAPI(title="YAMBuddy", version=__version__)
 
+# Профили: каждый браузер получает свой id (cookie) и свои файлы данных
+# (config.json, история, сохранённые/любимые альбомы). Profile id кладётся в
+# contextvar, его читают default_*_path() в config.py и соседних модулях.
+users.migrate_legacy_data()
+# одноразово: профили с одним uid -> общий профиль-аккаунт (uid<id>)
+users.migrate_profiles_to_accounts()
+
+
+@app.middleware("http")
+async def _user_profile_middleware(request: Request, call_next):
+    if request.url.path.startswith("/static") or request.url.path in ("/favicon.ico",):
+        return await call_next(request)
+    # Отдельное хранилище для предпросмотра (host=preview): не трогает реальные папки
+    preview_dir = request.scope.get("yambuddy_preview_dir")
+    account_to_set: str | None = None
+    # Устройство (браузер/телефон/планшет): свой id в cookie — для настроек,
+    # которые не синхронизируются между устройствами одного аккаунта.
+    device_id, device_to_set = users.device_id_from_request(request.headers.get("cookie"))
+    try:
+        if isinstance(preview_dir, Path):
+            user_id, set_cookie = users.resolve_user_in_dir(
+                request.headers.get("cookie"), preview_dir
+            )
+        else:
+            # Старый анонимный профиль с токеном/uid → переключаем на профиль-аккаунт
+            # (одноразово на каждое устройство — потом у него есть cookie аккаунта)
+            account_to_set = users.account_cookie_for_request(
+                request.headers.get("cookie")
+            )
+            if account_to_set:
+                user_id, set_cookie = account_to_set, False
+            else:
+                user_id, set_cookie = users.resolve_user_from_request(
+                    request.headers.get("cookie")
+                )
+    except OSError:
+        # не смогли прочитать/создать папку профиля — работаем с корнем
+        user_id, set_cookie = None, False
+    token, dir_token = users.set_current_user(
+        user_id, preview_dir if isinstance(preview_dir, Path) else None
+    )
+    dev_token = users.set_current_device(device_id)
+    try:
+        response = await call_next(request)
+    finally:
+        users.reset_current_user(token, dir_token)
+        users.reset_current_device(dev_token)
+    if device_to_set and device_id:
+        response.set_cookie(
+            users.DEVICE_COOKIE_NAME,
+            device_id,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=10 * 365 * 24 * 3600,
+        )
+    if set_cookie and user_id:
+        response.set_cookie(
+            users.COOKIE_NAME,
+            user_id,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=10 * 365 * 24 * 3600,
+        )
+    if account_to_set:
+        _set_account_cookie(response, account_to_set)
+    return response
+
+
+def _set_account_cookie(response: Response, user_id: str) -> None:
+    """Cookie профиля-аккаунта (общий на все устройства одного uid)."""
+    response.set_cookie(
+        users.ACCOUNT_COOKIE_NAME,
+        user_id,
+        httponly=True,
+        samesite="lax",
+        path="/",
+        max_age=10 * 365 * 24 * 3600,
+    )
+
+
+@app.middleware("http")
+async def _preview_host_middleware(request: Request, call_next):
+    """host=preview: отдельное хранилище профилей для локального предпросмотра."""
+    if (request.url.hostname or "").lower() == "preview":
+        try:
+            base = Path(tempfile.gettempdir()) / "yambuddy-preview"
+            base.mkdir(parents=True, exist_ok=True)
+            request.scope["yambuddy_preview_dir"] = base
+        except OSError:
+            pass
+    return await call_next(request)
+
 
 # ============================================================
 # Модели запросов
@@ -51,7 +147,7 @@ class ConfigPayload(BaseModel):
 
 
 class SettingsPayload(BaseModel):
-    stats_default: str = ""  # compact | extended | large
+    stats_default: str | None = None  # compact | extended | large (None = не менять)
     show_extra: bool | None = None  # помечать доп. треки (None = не менять)
     theme: str | None = None  # "" (стандартная) | "yandex" (None = не менять)
 
@@ -77,20 +173,35 @@ class PlaylistPayload(BaseModel):
 
 
 # ============================================================
-# Аутентификация (Device Flow) — состояние в памяти
+# Аутентификация (Device Flow) — состояние в памяти, по профилям
 # ============================================================
 _auth_lock = threading.Lock()
-_auth_state: dict = {
-    "device_code": None,
-    "user_code": None,
-    "verification_url": None,
-    "expires_at": 0.0,
-    "interval": 5,
-    "status": "idle",  # idle | pending | done | error
-    "error": None,
-    "token": None,
-    "uid": None,
-}
+_auth_states: dict[str, dict] = {}
+
+
+def _new_auth_state() -> dict:
+    return {
+        "device_code": None,
+        "user_code": None,
+        "verification_url": None,
+        "expires_at": 0.0,
+        "interval": 5,
+        "status": "idle",  # idle | pending | done | error
+        "error": None,
+        "token": None,
+        "uid": None,
+        "account_id": None,  # профиль-аккаунт после входа (uid123)
+    }
+
+
+def _auth_state_for(user_id: str | None) -> dict:
+    key = user_id or ""
+    with _auth_lock:
+        st = _auth_states.get(key)
+        if st is None:
+            st = _new_auth_state()
+            _auth_states[key] = st
+        return st
 
 
 def _client_from_config() -> YMClient:
@@ -133,7 +244,8 @@ def get_config() -> dict:
     return {
         "config": {
             "uid": cfg.uid,
-            "stats_default": cfg.stats_default,
+            # вид статистики по умолчанию: настройка устройства, не аккаунта
+            "stats_default": config.stats_default_for_device(),
             "show_extra": cfg.show_extra,
             "theme": cfg.theme,
         },
@@ -155,10 +267,10 @@ def put_config(payload: ConfigPayload) -> dict:
 @app.put("/api/settings")
 def put_settings(payload: SettingsPayload) -> dict:
     cfg = load_config()
+    stats_default = config.stats_default_for_device()
     if payload.stats_default is not None:
-        cfg.stats_default = (
-            payload.stats_default if payload.stats_default in ("compact", "extended", "large") else ""
-        )
+        # вид статистики запоминается только для этого устройства (не для аккаунта)
+        stats_default = config.set_stats_default_for_device(payload.stats_default)
     if payload.show_extra is not None:
         cfg.show_extra = payload.show_extra
     if payload.theme is not None:
@@ -166,7 +278,7 @@ def put_settings(payload: SettingsPayload) -> dict:
     p = save_config(cfg)
     return {
         "saved": True,
-        "stats_default": cfg.stats_default,
+        "stats_default": stats_default,
         "show_extra": cfg.show_extra,
         "theme": cfg.theme,
         "path": str(p),
@@ -177,15 +289,19 @@ def put_settings(payload: SettingsPayload) -> dict:
 # Auth: Device Flow
 # ============================================================
 @app.post("/api/auth/start")
-def auth_start() -> dict:
+def auth_start(request: Request) -> dict:
     """Запросить device code и начать фоновый опрос токена."""
+    user_id = users.current_user()
+    state = _auth_state_for(user_id)
+    # какая cookie пришла с запросом — нужна, чтобы после входа переехать в профиль-аккаунт
+    cookie_header = request.headers.get("cookie")
     with _auth_lock:
-        if _auth_state["status"] == "pending" and time.time() < _auth_state["expires_at"]:
+        if state["status"] == "pending" and time.time() < state["expires_at"]:
             return {
-                "user_code": _auth_state["user_code"],
-                "verification_url": _auth_state["verification_url"],
-                "expires_in": max(0, int(_auth_state["expires_at"] - time.time())),
-                "interval": _auth_state["interval"],
+                "user_code": state["user_code"],
+                "verification_url": state["verification_url"],
+                "expires_in": max(0, int(state["expires_at"] - time.time())),
+                "interval": state["interval"],
             }
 
         device_id = secrets.token_hex(5)
@@ -194,7 +310,7 @@ def auth_start() -> dict:
         except Exception as e:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=f"Не удалось получить код: {e}")
 
-        _auth_state.update(
+        state.update(
             device_code=code.get("device_code"),
             user_code=code.get("user_code"),
             verification_url=code.get("verification_url") or "https://ya.ru/device",
@@ -205,61 +321,76 @@ def auth_start() -> dict:
             token=None,
             uid=None,
         )
+        device_code = state["device_code"]
+        interval = state["interval"]
+        deadline = state["expires_at"]
 
-        def poll() -> None:
-            client = YMClient()
-            device_code = _auth_state["device_code"]
-            interval = _auth_state["interval"]
-            deadline = _auth_state["expires_at"]
-            while time.time() < deadline:
-                time.sleep(interval)
+    def poll() -> None:
+        client = YMClient()
+        while time.time() < deadline:
+            time.sleep(interval)
+            try:
+                tok = client.poll_device_token(device_code)
+            except Exception as e:  # noqa: BLE001
+                with _auth_lock:
+                    state["status"] = "error"
+                    state["error"] = str(e)
+                return
+            if tok:
+                token = tok.get("access_token") or ""
+                if not token:
+                    continue
                 try:
-                    tok = client.poll_device_token(device_code)
+                    client.token = token
+                    uid = client.fetch_uid()
                 except Exception as e:  # noqa: BLE001
                     with _auth_lock:
-                        _auth_state["status"] = "error"
-                        _auth_state["error"] = str(e)
+                        state["status"] = "error"
+                        state["error"] = f"Токен получен, но uid не получен: {e}"
                     return
-                if tok:
-                    token = tok.get("access_token") or ""
-                    if not token:
-                        continue
-                    try:
-                        client.token = token
-                        uid = client.fetch_uid()
-                    except Exception as e:  # noqa: BLE001
-                        with _auth_lock:
-                            _auth_state["status"] = "error"
-                            _auth_state["error"] = f"Токен получен, но uid не получен: {e}"
-                        return
+                # Профиль-аккаунт: общий для всех устройств одного uid
+                account_id, _ = users.bind_session_to_account(
+                    cookie_header, uid
+                )
+                token_ctx, dir_ctx = users.set_current_user(account_id)
+                try:
                     cfg = load_config()
                     cfg.token = token
                     cfg.uid = uid
                     save_config(cfg)
-                    with _auth_lock:
-                        _auth_state["status"] = "done"
-                        _auth_state["token"] = token
-                        _auth_state["uid"] = uid
-                    return
+                finally:
+                    users.reset_current_user(token_ctx, dir_ctx)
+                with _auth_lock:
+                    state["status"] = "done"
+                    state["token"] = token
+                    state["uid"] = uid
+                    state["account_id"] = account_id
+                return
 
-            with _auth_lock:
-                if _auth_state["status"] == "pending":
-                    _auth_state["status"] = "error"
-                    _auth_state["error"] = "Код истёк, попробуйте снова"
+        with _auth_lock:
+            if state["status"] == "pending":
+                state["status"] = "error"
+                state["error"] = "Код истёк, попробуйте снова"
 
-        threading.Thread(target=poll, daemon=True).start()
-        return {
-            "user_code": _auth_state["user_code"],
-            "verification_url": _auth_state["verification_url"],
-            "expires_in": int(code.get("expires_in") or 300),
-            "interval": _auth_state["interval"],
-        }
+    threading.Thread(target=poll, daemon=True).start()
+    return {
+        "user_code": state["user_code"],
+        "verification_url": state["verification_url"],
+        "expires_in": int(code.get("expires_in") or 300),
+        "interval": state["interval"],
+    }
 
 
 @app.get("/api/auth/status")
-def auth_status() -> dict:
+def auth_status(request: Request, response: Response) -> dict:
+    user_id = users.current_user()
+    state = _auth_state_for(user_id)
     with _auth_lock:
-        st = dict(_auth_state)
+        st = dict(state)
+    if st["status"] == "done":
+        account_id = st.get("account_id")
+        if account_id and users.account_cookie_value(request.headers.get("cookie")) != account_id:
+            _set_account_cookie(response, account_id)
     cfg = load_config()
     return {
         "status": st["status"],
@@ -272,13 +403,24 @@ def auth_status() -> dict:
 
 
 @app.post("/api/auth/logout")
-def auth_logout() -> dict:
-    cfg = load_config()
-    cfg.token = ""
-    cfg.uid = ""
-    save_config(cfg)
+def auth_logout(request: Request, response: Response) -> dict:
+    # токен живёт в профиле-аккаунте (общий для всех устройств)
+    account_cookie = users.account_cookie_value(request.headers.get("cookie"))
+    cfg_target = account_cookie or users.current_user()
+    token_ctx, dir_ctx = users.set_current_user(cfg_target)
+    try:
+        cfg = load_config()
+        cfg.token = ""
+        cfg.uid = ""
+        save_config(cfg)
+    finally:
+        users.reset_current_user(token_ctx, dir_ctx)
+    user_id = users.current_user()
+    state = _auth_state_for(user_id)
     with _auth_lock:
-        _auth_state.update(status="idle", error=None, token=None, uid=None)
+        state.update(status="idle", error=None, token=None, uid=None, account_id=None)
+    if account_cookie:
+        response.delete_cookie(users.ACCOUNT_COOKIE_NAME, path="/")
     return {"ok": True}
 
 

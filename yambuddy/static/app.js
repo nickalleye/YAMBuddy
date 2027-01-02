@@ -4,31 +4,65 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 // ---------------------------------------------------------------- tabs
+function placeAuthWarning() {
+  // На вкладке «Настройки» предупреждение показываем сверху (над заголовком),
+  // на остальных — над вкладками, как раньше.
+  const box = $("#auth-warning");
+  const slot = $("#auth-warning-slot");
+  const tabs = $(".tabs");
+  if (!box || !slot) return;
+  const isAuth = $("#tab-auth").classList.contains("active");
+  try {
+    if (isAuth) {
+      if (box.parentElement !== slot) slot.appendChild(box);
+    } else if (tabs && tabs.parentElement) {
+      if (box.parentElement !== tabs.parentElement) {
+        tabs.parentElement.insertBefore(box, tabs);
+      }
+    }
+  } catch (_) {
+    // предупреждение — не повод ронять переключение вкладок
+  }
+}
+
+// вкладка, активная в этой сессии (sessionStorage). Сбрасывается при новой
+// сессии (новый таб/окно), но живёт при обновлении страницы (F5)
+const TAB_SESSION_KEY = "yambuddy.tab.session";
+
+function rememberTab(name) {
+  try { sessionStorage.setItem(TAB_SESSION_KEY, name); } catch (_) {}
+}
+
 function showTab(name, remember = true) {
   $$(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   $$(".tab").forEach((t) => t.classList.toggle("active", t.id === "tab-" + name));
   // вкладке статистики даём больше ширины, чтобы колонки были шире
   const mainEl = document.querySelector("main");
   if (mainEl) mainEl.classList.toggle("wide", name === "stats");
-  if (remember) {
-    try { localStorage.setItem("yambuddy.tab", name); } catch (_) {}
-  }
-  // авто-загрузка данных при переходе на вкладку
-  if (name === "history" && !historyDays.length) loadHistory();
-  if (name === "stats" && !statsData) loadStats();
+  placeAuthWarning();
+  if (remember) rememberTab(name);
+  // при переходе на «Историю» и «Статистику» сразу обновляем данные
+  if (name === "history") loadHistory();
+  if (name === "stats") loadStats();
 }
 
-function restoreTab() {
-  let saved = null;
-  try { saved = localStorage.getItem("yambuddy.tab"); } catch (_) {}
-  if (saved && document.getElementById("tab-" + saved)) showTab(saved, false);
+function restoreTab(hasToken) {
+  // Стартовая вкладка:
+  // - обновление страницы (F5 в этой же сессии) — оставляем ту, что была активна;
+  // - новая сессия без токена — всегда «Настройки»;
+  // - новая сессия с токеном — первая («Добавить альбом»).
+  let sessionTab = null;
+  try { sessionTab = sessionStorage.getItem(TAB_SESSION_KEY); } catch (_) {}
+  if (sessionTab && document.getElementById("tab-" + sessionTab)) {
+    showTab(sessionTab, false);
+    return;
+  }
+  showTab(hasToken === false ? "auth" : "add", false);
 }
 
 $$(".tabs button").forEach((btn) => {
   btn.addEventListener("click", () => showTab(btn.dataset.tab));
 });
-
-$("#btn-goto-auth").addEventListener("click", () => showTab("auth"));
 
 // ---------------------------------------------------------------- log
 function log(msg) {
@@ -79,16 +113,22 @@ async function loadConfig() {
     try { legacy = localStorage.getItem(STATS_DEFAULT_KEY); } catch (_) {}
     if (["compact", "extended", "large"].includes(legacy)) statsDefaultView = legacy;
   }
+  const prevView = statsViewValue();
   loadStatsDefault();
   syncStatsDefaultBtns();
-  if (!statsData) syncStatsView();
+  syncStatsView();
+  // если статистика уже загружена, а вид по умолчанию отличается — перерисуем её:
+  // при старте restoreTab может запросить статистику раньше, чем придет конфиг
+  if (statsData && prevView !== statsViewValue()) {
+    statsData = null;
+    loadStats();
+  }
   return data;
 }
 
 function updateAuthWarning(haveToken) {
   const box = $("#auth-warning");
   if (!box) return;
-  // предупреждение показываем только на вкладке добавления
   box.style.display = haveToken ? "none" : "block";
 }
 
@@ -965,7 +1005,8 @@ let statsData = null;
 let statsLoading = false;
 
 // настройка по умолчанию: compact | extended | large
-// хранится в конфиге (stats_default), чтоб переживать перезапуск приложения;
+// хранится на сервере отдельно для каждого устройства (stats_default в /api/config),
+// чтоб переживать перезапуск и не зависеть от аккаунта/другого устройства;
 // старый ключ localStorage подхватываем как запасной вариант
 const STATS_DEFAULT_KEY = "yambuddy.statsDefault";
 let statsDefaultView = "extended";
@@ -1188,10 +1229,9 @@ syncStatsView();
 syncStatsDefaultBtns();
 
 // ---------------------------------------------------------------- init
-restoreTab();
 loadConfig().then((cfg) => {
-  // без авторизации показываем экран «Настройки» сразу, а не вкладку добавления
-  if (cfg && !cfg.have_token) showTab("auth", false);
+  // стартовая вкладка: без токена — «Настройки», с токеном — первая
+  restoreTab(cfg && cfg.have_token);
   loadPlaylists().then(() => loadPlaylistPreview());
   loadHistoryPlaylists();
 });

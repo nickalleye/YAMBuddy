@@ -26,7 +26,7 @@
       <b>Нужна авторизация</b>
       <div class="hint">
         Без входа в Яндекс Музыку не получится показать плейлисты и добавить треки.
-        <button id="btn-goto-auth" class="secondary" style="margin-left:8px">Перейти к подключению</button>
+        Нажмите <b>«Войти»</b>.
       </div>
     </div>
 
@@ -85,7 +85,31 @@
 
     <!-- ================= SETTINGS ================= -->
     <section id="tab-auth" class="tab">
+      <div id="auth-warning-slot"></div>
       <h2>Настройки</h2>
+
+      <h3>Подключение к Яндекс Музыке</h3>
+      <p class="hint">
+        Нажмите «Войти» — появится код (8 символов) и ссылка <b>ya.ru/device</b>.
+        Откройте ссылку, введите код из пуша в мобильном приложении, после чего введите этот 8-значный код на открывшейся странице.
+        Токен сохранится локально в конфиг.
+      </p>
+      <div class="row">
+        <button id="btn-auth-start">Войти</button>
+        <button id="btn-auth-logout" class="secondary">Выйти</button>
+        <span id="auth-status" class="status"></span>
+      </div>
+
+      <div id="device-box" class="card" style="display:none">
+        <div class="device-code" id="device-code"></div>
+        <div class="hint">Откройте <a id="device-url" target="_blank" rel="noreferrer"></a> и введите код</div>
+        <div class="hint" id="device-timer"></div>
+      </div>
+
+      <div class="row">
+        <span id="auth-state-icon" class="auth-state-icon"></span>
+        <span class="status" id="saved-status"></span>
+      </div>
 
       <h3>Цветовая схема</h3>
       <div class="settings-row">
@@ -145,29 +169,6 @@
         </span>
       </div>
       <p id="history-io-status" class="status"></p>
-
-      <h3>Подключение к Яндекс Музыке</h3>
-      <p class="hint">
-        Нажмите «Войти» — появится код (8 символов) и ссылка <b>ya.ru/device</b>.
-        Откройте ссылку, введите код из пуша в мобильном приложении, после чего введите этот 8-значный код на открывшейся странице.
-        Токен сохранится локально в конфиг.
-      </p>
-      <div class="row">
-        <button id="btn-auth-start">Войти</button>
-        <button id="btn-auth-logout" class="secondary">Выйти</button>
-        <span id="auth-status" class="status"></span>
-      </div>
-
-      <div id="device-box" class="card" style="display:none">
-        <div class="device-code" id="device-code"></div>
-        <div class="hint">Откройте <a id="device-url" target="_blank" rel="noreferrer"></a> и введите код</div>
-        <div class="hint" id="device-timer"></div>
-      </div>
-
-      <div class="row">
-        <span id="auth-state-icon" class="auth-state-icon"></span>
-        <span class="status" id="saved-status"></span>
-      </div>
     </section>
 
     <!-- ================= ADD ================= -->

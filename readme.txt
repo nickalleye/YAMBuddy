@@ -73,8 +73,10 @@ Linux (из папки с репозиторием):
   - GET /tracks/ — пакетное получение треков по track-ids вида id:album (с авторизацией)
   - GET /users/{uid}/playlists/list — список плейлистов (с авторизацией)
   - GET /users/{uid}/playlists/{kind} — плейлист с треками (с авторизацией)
-  - POST /users/{uid}/playlists/create — создание плейлиста (с авторизацией)
+  - POST /users/{uid}/playlists/create — создание плейлиста (с авторизацией). Тело: title, visibility (private или public)
   - POST /users/{uid}/playlists/{kind}/change — изменение состава плейлиста (с авторизацией). Тело: kind, revision, diff; например diff = [{"op":"insert","at":N,"tracks":[{"id":T,"albumId":A}]}], для очистки — [{"op":"delete","from":0,"to":N}]
+  - POST /users/{uid}/playlists/{kind}/name — переименование плейлиста (с авторизацией). Тело: value — новое название
+  - POST /users/{uid}/playlists/{kind}/delete — удаление плейлиста (с авторизацией). Ответ: {"result":"ok"}
   - GET /music-history — история прослушиваний (с авторизацией)
 
 Авторизованные запросы используют заголовок Authorization: OAuth <token>.

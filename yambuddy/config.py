@@ -39,16 +39,87 @@ class Config:
         )
 
 
-def default_config_path() -> Path:
+def default_config_root() -> Path:
+    """Корневая папка данных (до профилей): ~/.config/yambuddy или %APPDATA%/YAMBuddy."""
     if os.name == "nt":  # Windows
         base = os.environ.get("APPDATA")
         if base:
-            return Path(base) / "YAMBuddy" / "config.json"
-        return Path.home() / "AppData" / "Roaming" / "YAMBuddy" / "config.json"
+            return Path(base) / "YAMBuddy"
+        return Path.home() / "AppData" / "Roaming" / "YAMBuddy"
     xdg = os.environ.get("XDG_CONFIG_HOME")
     if xdg:
-        return Path(xdg) / APP_NAME / "config.json"
-    return Path.home() / ".config" / APP_NAME / "config.json"
+        return Path(xdg) / APP_NAME
+    return Path.home() / ".config" / APP_NAME
+
+
+# Настройки, специфичные для устройства (не общие для аккаунта):
+# stats_default, вид списков статистики. Хранятся отдельным файлом в папке
+# профиля: users/<id>/devices/<device_id>.json
+_DEVICES_SUBDIR = "devices"
+
+
+def default_device_settings_path(device_id: str | None = None) -> Path:
+    """Файл настроек устройства (или корневой, если профиль/устройство не известны)."""
+    from . import users
+
+    dev = device_id or users.current_device()
+    base = default_config_path().parent
+    if dev and users.is_valid_user_id(dev):
+        return base / _DEVICES_SUBDIR / f"{dev}.json"
+    return base / "device_settings.json"
+
+
+def load_device_settings(path: Path | None = None, device_id: str | None = None) -> dict:
+    """Настройки устройства (плоский dict), без побочных эффектов."""
+    p = Path(path) if path else default_device_settings_path(device_id)
+    data = load_json(p, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_device_settings(data: dict, path: Path | None = None, device_id: str | None = None) -> Path:
+    p = Path(path) if path else default_device_settings_path(device_id)
+    return save_json(p, data)
+
+
+
+_STATS_VIEWS = ("compact", "extended", "large")
+
+
+def stats_default_for_device(device_id: str | None = None) -> str:
+    """stats_default именно этого устройства.
+
+    Своё значение есть только у устройства, где его выбрали. Пока его нет —
+    берём значение из config.json профиля (старые установки до настройки по
+    устройствам, чтобы не терять выбор на текущем устройстве).
+    Пустая строка = «не задано».
+    """
+    ds = load_device_settings(device_id=device_id).get("stats_default")
+    if isinstance(ds, str) and ds in _STATS_VIEWS:
+        return ds
+    legacy = load_config().stats_default
+    return legacy if legacy in _STATS_VIEWS else ""
+
+
+def set_stats_default_for_device(value: str, device_id: str | None = None) -> str:
+    """Запомнить вид статистики для устройства; возвращает сохранённое значение."""
+    v = value if value in _STATS_VIEWS else ""
+    data = load_device_settings(device_id=device_id)
+    data["stats_default"] = v
+    save_device_settings(data, device_id=device_id)
+    return v
+
+
+def default_config_path() -> Path:
+    """config.json текущего профиля (или корневой, если профиль не задан)."""
+    from . import users
+
+    base = users.current_user_dir()
+    if base is not None:
+        return base / "config.json"
+    uid = users.current_user()
+    if uid:
+        return default_config_root() / "users" / uid / "config.json"
+    return default_config_root() / "config.json"
 
 
 def load_config(path: Path | None = None) -> Config:

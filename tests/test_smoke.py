@@ -523,6 +523,67 @@ def test_api_settings_theme(tmp_path, monkeypatch):
     assert client.put("/api/settings", json={}).json()["theme"] == "yandex"
 
 
+def test_api_settings_partial_update_keeps_stats_default(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    cfg_file = tmp_path / "config.json"
+    monkeypatch.setattr(config, "default_config_path", lambda: cfg_file)
+    client = TestClient(api.app)
+
+    client.put("/api/settings", json={"stats_default": "large"})
+    assert client.get("/api/config").json()["config"]["stats_default"] == "large"
+
+    # смена темы или пометки доп. треков не должна сбрасывать stats_default
+    client.put("/api/settings", json={"theme": "yandex"})
+    assert client.get("/api/config").json()["config"]["stats_default"] == "large"
+    client.put("/api/settings", json={"show_extra": False})
+    assert client.get("/api/config").json()["config"]["stats_default"] == "large"
+
+    # явный сброс настройки через пустую строку всё ещё работает
+    client.put("/api/settings", json={"stats_default": ""})
+    assert client.get("/api/config").json()["config"]["stats_default"] == ""
+
+
+def test_stats_default_is_per_device(tmp_path, monkeypatch):
+    """Вид статистики — настройка устройства: у разных устройств одного аккаунта разный."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    # одно устройство = один браузер (свой cookie устройства), но общий аккаунт
+    def device_client():
+        c = TestClient(api.app)
+        c.cookies.set("yambuddy_account", "uid19740468")
+        c.get("/api/config")  # получает свой cookie устройства
+        assert c.cookies.get("yambuddy_device")
+        return c
+
+    desk = device_client()
+    phone = device_client()
+
+    desk.put("/api/settings", json={"stats_default": "compact"})
+    phone.put("/api/settings", json={"stats_default": "large"})
+
+    def view(c):
+        return c.get("/api/config").json()["config"]["stats_default"]
+
+    assert view(desk) == "compact"
+    assert view(phone) == "large"
+
+    # устройство, где ещё не выбирали, — значение по умолчанию (не чужое)
+    tablet = device_client()
+    assert view(tablet) == ""
+
+    # и файл настройки лежит по устройству, а не в общем config профиля
+    files = list((tmp_path / "users" / "uid19740468" / "devices").glob("*.json"))
+    assert len(files) == 2
+    assert config.load_config(tmp_path / "users" / "uid19740468" / "config.json").stats_default == ""
+
+
 def test_history_cache_refreshes_track_flags_on_merge(tmp_path):
     from yambuddy.history_cache import merge_history
 
@@ -606,3 +667,238 @@ def test_delete_playlist_response_shape():
             return {"result": "error"}
 
     assert FakeBad(token="x", uid="1").delete_playlist(5) is False
+
+
+# ---------------------------------------------------------------- профили
+
+
+def test_two_browsers_get_separate_profiles(tmp_path, monkeypatch):
+    """Два браузера (без cookie / с разными cookie) — два отдельных профиля."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    # без старого корневого config.json миграции нет: первый браузер получает новый профиль
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    client = TestClient(api.app)
+    r1 = client.get("/api/config")
+    assert r1.status_code == 200
+    cookie1 = r1.cookies.get("yambuddy_user")
+    assert cookie1, "первый браузер должен получить cookie профиля"
+
+    # второй «браузер» — отдельный TestClient с чистым cookie-jar
+    other = TestClient(api.app)
+    r2 = other.get("/api/config")
+    cookie2 = r2.cookies.get("yambuddy_user")
+    assert cookie2
+    assert cookie2 != cookie1, "разные браузеры — разные профили"
+
+    # у первого токена нет — ставим ему и проверяем, что второй это не видит
+    cfg_file = tmp_path / "users" / cookie1 / "config.json"
+    cfg = config.Config(token="T1", uid="111")
+    config.save_config(cfg, cfg_file)
+    assert client.get("/api/config").json()["have_token"] is True
+    assert other.get("/api/config").json()["have_token"] is False
+
+
+def test_legacy_config_migrates_to_default_profile(tmp_path, monkeypatch):
+    """Старый корневой config.json переносится в профиль default; первый браузер привязывается к нему."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    root_cfg = tmp_path / "config.json"
+    root_cfg.write_text('{"token": "OLD", "uid": "42"}', encoding="utf-8")
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    # эмулируем «первый запуск после обновления»: профилей ещё нет
+    from yambuddy import users
+
+    users.migrate_legacy_data()
+    assert (tmp_path / "users" / "default" / "config.json").exists()
+
+    client = TestClient(api.app)
+    r = client.get("/api/config")
+    cookie = r.cookies.get("yambuddy_user")
+    assert cookie == "default", "первый браузер наследует данные владельца"
+    assert r.json()["have_token"] is True
+    assert r.json()["config"]["uid"] == "42"
+
+
+def test_cookie_keeps_profile_across_requests(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    client = TestClient(api.app)
+    first = client.get("/api/config")
+    cookie = first.cookies.get("yambuddy_user")
+    # TestClient хранит cookie — следующие запросы попадают в тот же профиль
+    assert client.get("/api/config").cookies.get("yambuddy_user") is None
+    assert (tmp_path / "users" / cookie).exists()
+    # других профилей не появилось
+    assert [p.name for p in (tmp_path / "users").iterdir()] == [cookie]
+
+
+def test_second_browser_after_binding_gets_fresh_profile(tmp_path, monkeypatch):
+    """После привязки первого браузера к default второй без cookie — новый профиль."""
+    from yambuddy import config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    (tmp_path / "config.json").write_text('{"token": "OLD"}', encoding="utf-8")
+
+    users.migrate_legacy_data()
+    first, _ = users.resolve_user_from_request(None)
+    second, _ = users.resolve_user_from_request(None)
+    assert first == "default"
+    assert second != "default"
+    # у второго профиля нет токена — «новый пользователь»
+    assert config.load_config(tmp_path / "users" / second / "config.json").token == ""
+
+
+def test_account_profile_is_shared_between_devices(tmp_path, monkeypatch):
+    """После входа профиль привязан к uid: все устройства видят одну историю/токен."""
+    from yambuddy import config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    # два разных браузера (разные cookie анонимных профилей)
+    first, _ = users.resolve_user_from_request(None)
+    second, _ = users.resolve_user_from_request(None)
+    assert first != second
+
+    # оба входят в один и тот же аккаунт Яндекса
+    acct1, recookie1 = users.bind_session_to_account(f"yambuddy_user={first}", "19740468")
+    acct2, recookie2 = users.bind_session_to_account(f"yambuddy_user={second}", "19740468")
+    assert acct1 == acct2 == "uid19740468"
+    assert recookie1 and recookie2
+
+    # с cookie аккаунта оба браузера попадают в один профиль
+    u3, set_cookie = users.resolve_user_from_request("yambuddy_account=uid19740468")
+    assert u3 == "uid19740468" and set_cookie is False
+
+    # второй аккаунт (жена) - свой профиль
+    acct_wife, _ = users.bind_session_to_account(None, "55555555")
+    assert acct_wife == "uid55555555"
+    assert acct_wife != acct1
+
+
+def test_anonymous_profile_data_migrates_into_account(tmp_path, monkeypatch):
+    """История из анонимного профиля переезжает в профиль-аккаунт при первом входе."""
+    from yambuddy import config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    anon, _ = users.resolve_user_from_request(None)
+    anon_dir = tmp_path / "users" / anon
+    anon_dir.mkdir(parents=True, exist_ok=True)
+    (anon_dir / "history.json").write_text('{"days": []}', encoding="utf-8")
+
+    acct, _ = users.bind_session_to_account(f"yambuddy_user={anon}", "19740468")
+    assert (tmp_path / "users" / acct / "history.json").exists()
+    # повторный вызов ничего не ломает
+    acct2, _ = users.bind_session_to_account(f"yambuddy_user={anon}", "19740468")
+    assert acct2 == acct
+
+
+def test_auth_status_sets_account_cookie_after_login(tmp_path, monkeypatch):
+    """После входа /api/auth/status выдаёт cookie аккаунта — все устройства один профиль."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    # два разных браузера (два анонимных профиля)
+    a = TestClient(api.app)
+    ra = a.get("/api/config")
+    anon_a = ra.cookies.get("yambuddy_user")
+    b = TestClient(api.app)
+    rb = b.get("/api/config")
+    anon_b = rb.cookies.get("yambuddy_user")
+    assert anon_a != anon_b
+
+    # в браузере A завершился вход в аккаунт uid=19740468
+    acct, _ = users.bind_session_to_account(f"yambuddy_user={anon_a}", "19740468")
+    assert acct == "uid19740468"
+    state = api._auth_states.get(anon_a)
+    if state is None:
+        state = api._auth_state_for(anon_a)
+    state.update(status="done", account_id=acct, uid="19740468", token="T", error=None)
+
+    # A получает cookie аккаунта
+    st = a.get("/api/auth/status")
+    assert st.status_code == 200
+    assert st.json()["status"] == "done"
+    assert st.cookies.get("yambuddy_account") == "uid19740468"
+
+    # теперь A (с cookie аккаунта) видит общий профиль, а B — свой анонимный
+    cfg_a = a.get("/api/config").json()
+    assert cfg_a["path"].endswith("users/uid19740468/config.json")
+    cfg_b = b.get("/api/config").json()
+    assert anon_b in cfg_b["path"]
+
+
+def test_old_anonymous_profile_with_token_switches_to_account(tmp_path, monkeypatch):
+    """Браузер со старой cookie анонимного профиля с токеном → переезжает в uid-профиль."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    # старый мир: профиль default с токеном и uid
+    d = tmp_path / "users" / "default"
+    d.mkdir(parents=True)
+    (d / "config.json").write_text(
+        '{"token": "T", "uid": "19740468"}', encoding="utf-8"
+    )
+
+    # браузер пришёл со старой cookie = default
+    c = TestClient(api.app)
+    r = c.get("/api/config", headers={"cookie": "yambuddy_user=default"})
+    assert r.status_code == 200
+    # профиль-аккаунт создан, данные перенесены
+    assert (tmp_path / "users" / "uid19740468").exists()
+    assert users.account_id_for_profile("default") == "uid19740468"
+    # ставится cookie аккаунта (один раз на устройство)
+    assert r.cookies.get("yambuddy_account") == "uid19740468"
+
+    # повторный запрос уже не перевыставляет cookie
+    r2 = c.get("/api/config", headers={"cookie": "yambuddy_account=uid19740468"})
+    assert r2.cookies.get("yambuddy_account") is None
+    assert r2.json()["path"].endswith("users/uid19740468/config.json")
+
+
+def test_preview_host_uses_separate_store(tmp_path, monkeypatch):
+    """host=preview пишет в /tmp/yambuddy-preview и не трогает реальные профили."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    monkeypatch.setattr(api.tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "users" / "default").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "users" / "default" / "config.json").write_text(
+        '{"token": "REAL"}', encoding="utf-8"
+    )
+
+    # предпросмотр — с заголовком Host: preview
+    preview = TestClient(api.app)
+    r = preview.get("/api/config", headers={"host": "preview"})
+    assert r.status_code == 200
+    assert r.json()["have_token"] is False, "в предпросмотре токена быть не должно"
+    assert str(r.json()["path"]).startswith(str(tmp_path / "tmp" / "yambuddy-preview"))
+
+    # предпросмотр не создал профилей в реальном хранилище
+    assert [p.name for p in (tmp_path / "users").iterdir()] == ["default"]
+
+    # обычный хост по-прежнему видит реальный токен и свой профиль
+    real = TestClient(api.app)
+    rr = real.get("/api/config")
+    assert rr.json()["have_token"] is True
+    assert str(rr.json()["path"]).startswith(str(tmp_path / "users"))

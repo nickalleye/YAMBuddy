@@ -144,6 +144,7 @@ a { color: var(--accent); }
 .card.warn { text-align: left; border-color: var(--warn-border); background: var(--warn-bg); }
 .card.warn b { color: var(--warn-text); }
 .card.warn .hint { margin: 6px 0 0; color: var(--text); }
+.card.warn .hint b { color: var(--warn-text); }
 .list { margin: 8px 0; }
 .list .item {
   display: flex;
@@ -286,6 +287,9 @@ a { color: var(--accent); }
 .stats-card .val { font-size: 22px; font-weight: 600; color: var(--text); }
 .stats-card .lbl { font-size: 12px; color: var(--muted); margin-top: 4px; }
 .stats-cols { display: grid; grid-template-columns: 1fr; gap: 16px; }
+/* grid-элементы по умолчанию имеют min-width: auto и не сжимаются под длинный
+   текст с nowrap — явный ноль, иначе на телефоне строки статистики вылезают */
+.stats-section { min-width: 0; }
 #stats-box { max-width: 100%; }
 .stats-section h3 { font-size: 14px; margin: 0 0 8px; }
 .stats-list {
@@ -434,4 +438,26 @@ a { color: var(--accent); }
   white-space: pre-wrap;
   margin: 8px 0 0;
   user-select: text;
+}
+
+/* --- мобильная вёрстка: узкий экран ~телефон --- */
+@media (max-width: 600px) {
+  header { padding: 12px 16px; }
+  main { padding: 12px 16px 32px; }
+  .tabs { flex-wrap: wrap; gap: 6px; }
+  .tabs button { padding: 8px 10px; font-size: 12px; }
+  .grid2 { grid-template-columns: 1fr; }
+  .settings-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .settings-row .hint { flex: 0 0 auto; }
+  .settings-row .stats-mode-switch { flex: 0 0 auto; align-self: flex-start; }
+  .history-io { flex: 1 1 auto; }
+  .stats-cols { grid-template-columns: 1fr; }
+  .stats-cards { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .stats-card { padding: 8px; }
+  .stats-card .val { font-size: 18px; }
+  /* крупные обложки на телефоне меньше — иначе строке не хватает ширины */
+  .stats-list.large .thumb { width: 64px; height: 64px; flex: 0 0 64px; border-radius: 10px; }
+  .stats-list.large .stats-row { gap: 10px; }
+  input, select { font-size: 16px; }
+  button { font-size: 14px; }
 }
