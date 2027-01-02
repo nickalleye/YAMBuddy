@@ -12,12 +12,20 @@ from pathlib import Path
 from .jsonstore import load_json, save_json
 
 APP_NAME = "yambuddy"
+# Допустимые значения вида списков статистики (stats_default)
+STATS_VIEWS = ("compact", "extended", "large")
+
+
+def valid_stats_view(value: str | None) -> str:
+    """Вернуть допустимый вид статистики или пустую строку."""
+    return value if value in STATS_VIEWS else ""
 
 
 @dataclass
 class Config:
     token: str = ""
     uid: str = ""
+    login: str = ""  # логин аккаунта (для подписи в админке/сессиях)
     stats_default: str = ""  # compact | extended | large (пусто = по умолчанию)
     show_extra: bool = True  # помечать доп. треки (бейдж «доп.» и снятая галочка)
     theme: str = ""  # цветовая схема: пусто = стандартная, yandex = чёрно-жёлтая
@@ -33,6 +41,7 @@ class Config:
         return cls(
             token=str(data.get("token") or ""),
             uid=str(data.get("uid") or ""),
+            login=str(data.get("login") or ""),
             stats_default=str(data.get("stats_default") or ""),
             show_extra=bool(data.get("show_extra", True)),
             theme=str(data.get("theme") or ""),
@@ -76,13 +85,21 @@ def load_device_settings(path: Path | None = None, device_id: str | None = None)
     return data if isinstance(data, dict) else {}
 
 
+def load_device_settings_at(profile_dir: Path, device_id: str) -> dict:
+    """Настройки устройства в конкретной папке профиля (без contextvar)."""
+    p = profile_dir / _DEVICES_SUBDIR / f"{device_id}.json"
+    data = load_json(p, {})
+    return data if isinstance(data, dict) else {}
+
+
+def save_device_settings_at(profile_dir: Path, device_id: str, data: dict) -> Path:
+    """Сохранить настройки устройства в конкретной папке профиля (без contextvar)."""
+    return save_json(profile_dir / _DEVICES_SUBDIR / f"{device_id}.json", data)
+
+
 def save_device_settings(data: dict, path: Path | None = None, device_id: str | None = None) -> Path:
     p = Path(path) if path else default_device_settings_path(device_id)
     return save_json(p, data)
-
-
-
-_STATS_VIEWS = ("compact", "extended", "large")
 
 
 def stats_default_for_device(device_id: str | None = None) -> str:
@@ -94,15 +111,14 @@ def stats_default_for_device(device_id: str | None = None) -> str:
     Пустая строка = «не задано».
     """
     ds = load_device_settings(device_id=device_id).get("stats_default")
-    if isinstance(ds, str) and ds in _STATS_VIEWS:
+    if isinstance(ds, str) and ds in STATS_VIEWS:
         return ds
-    legacy = load_config().stats_default
-    return legacy if legacy in _STATS_VIEWS else ""
+    return valid_stats_view(load_config().stats_default)
 
 
 def set_stats_default_for_device(value: str, device_id: str | None = None) -> str:
     """Запомнить вид статистики для устройства; возвращает сохранённое значение."""
-    v = value if value in _STATS_VIEWS else ""
+    v = valid_stats_view(value)
     data = load_device_settings(device_id=device_id)
     data["stats_default"] = v
     save_device_settings(data, device_id=device_id)

@@ -32,6 +32,7 @@ from .ym import (
     cover_url,
     history_stats,
     history_tracks,
+    join_artists,
     parse_album_id,
     playlist_existing_keys,
     playlist_tracks,
@@ -49,6 +50,57 @@ app = FastAPI(title="YAMBuddy", version=__version__)
 users.migrate_legacy_data()
 # одноразово: профили с одним uid -> общий профиль-аккаунт (uid<id>)
 users.migrate_profiles_to_accounts()
+
+
+def _request_ip(request: Request) -> str:
+    """IP клиента для записи в журнал устройства.
+
+    Сначала X-Forwarded-For (если есть), потом реальный адрес соединения.
+    127.0.0.1 и ::1 превращаем в "локально" — на том же компе IP бесполезен.
+    """
+    fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ip = fwd or (request.client.host if request.client else "") or ""
+    if ip in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return "локально"
+    return ip
+
+
+def _remember_device_ip(
+    request: Request, user_id: str | None, device_id: str | None
+) -> None:
+    """Запомнить IP устройства в users/<id>/devices/<dev>.json.
+
+    Вызывается после сброса contextvar, поэтому путь к профилю передаём явно
+    (профиль = users/<user_id>). Файл устройства создаём только при реальной
+    активности (не на GET /api/config и не на пустой GET /) — иначе каждый
+    заходный браузер плодил бы device-файл. Если файл устройства уже есть,
+    обновляем IP, но не чаще раза в час.
+    """
+    if not user_id or not device_id:
+        return
+    if not users.is_valid_user_id(user_id) or not users.is_valid_user_id(device_id):
+        return
+    ip = _request_ip(request)
+    if not ip:
+        return
+    now = time.time()
+    profile_dir = users.users_dir() / user_id
+    dev_file = profile_dir / "devices" / f"{device_id}.json"
+    path = request.url.path
+    is_passive = path in ("/api/config", "/", "/favicon.ico") or path.startswith("/static")
+    try:
+        data = config.load_device_settings_at(profile_dir, device_id)
+        prev = str(data.get("ip") or "")
+        seen = float(data.get("last_seen") or 0)
+        if not dev_file.exists() and is_passive:
+            return  # не создаём файл устройства на пустой визит
+        if prev == ip and now - seen < 3600:
+            return
+        data["ip"] = ip
+        data["last_seen"] = now
+        config.save_device_settings_at(profile_dir, device_id, data)
+    except OSError:
+        pass
 
 
 @app.middleware("http")
@@ -90,39 +142,36 @@ async def _user_profile_middleware(request: Request, call_next):
     finally:
         users.reset_current_user(token, dir_token)
         users.reset_current_device(dev_token)
+    # IP устройства пишем после ответа (не тратим время запроса) и только для
+    # известного профиля: в предпросмотре и до первого входа профиля может не быть.
+    try:
+        _remember_device_ip(request, user_id, device_id)
+    except OSError:
+        pass
     if device_to_set and device_id:
-        response.set_cookie(
-            users.DEVICE_COOKIE_NAME,
-            device_id,
-            httponly=True,
-            samesite="lax",
-            path="/",
-            max_age=10 * 365 * 24 * 3600,
-        )
+        _set_cookie(response, users.DEVICE_COOKIE_NAME, device_id)
     if set_cookie and user_id:
-        response.set_cookie(
-            users.COOKIE_NAME,
-            user_id,
-            httponly=True,
-            samesite="lax",
-            path="/",
-            max_age=10 * 365 * 24 * 3600,
-        )
+        _set_cookie(response, users.COOKIE_NAME, user_id)
     if account_to_set:
         _set_account_cookie(response, account_to_set)
     return response
 
 
-def _set_account_cookie(response: Response, user_id: str) -> None:
-    """Cookie профиля-аккаунта (общий на все устройства одного uid)."""
+def _set_cookie(response: Response, name: str, value: str) -> None:
+    """Долгоживущая cookie профиля/аккаунта/устройства (httponly, same-site lax)."""
     response.set_cookie(
-        users.ACCOUNT_COOKIE_NAME,
-        user_id,
+        name,
+        value,
         httponly=True,
         samesite="lax",
         path="/",
         max_age=10 * 365 * 24 * 3600,
     )
+
+
+def _set_account_cookie(response: Response, user_id: str) -> None:
+    """Cookie профиля-аккаунта (общий на все устройства одного uid)."""
+    _set_cookie(response, users.ACCOUNT_COOKIE_NAME, user_id)
 
 
 @app.middleware("http")
@@ -244,6 +293,7 @@ def get_config() -> dict:
     return {
         "config": {
             "uid": cfg.uid,
+            "login": cfg.login,
             # вид статистики по умолчанию: настройка устройства, не аккаунта
             "stats_default": config.stats_default_for_device(),
             "show_extra": cfg.show_extra,
@@ -348,6 +398,12 @@ def auth_start(request: Request) -> dict:
                         state["status"] = "error"
                         state["error"] = f"Токен получен, но uid не получен: {e}"
                     return
+                try:
+                    login = client.fetch_login()
+                except Exception as e:  # noqa: BLE001
+                    # без логина вход всё равно считается успешным
+                    print(f"YAMBuddy: логин не получен: {e}")
+                    login = ""
                 # Профиль-аккаунт: общий для всех устройств одного uid
                 account_id, _ = users.bind_session_to_account(
                     cookie_header, uid
@@ -357,6 +413,7 @@ def auth_start(request: Request) -> dict:
                     cfg = load_config()
                     cfg.token = token
                     cfg.uid = uid
+                    cfg.login = login
                     save_config(cfg)
                 finally:
                     users.reset_current_user(token_ctx, dir_ctx)
@@ -399,6 +456,7 @@ def auth_status(request: Request, response: Response) -> dict:
         "verification_url": st["verification_url"] if st["status"] == "pending" else None,
         "have_token": bool(cfg.token),
         "uid": cfg.uid,
+        "login": cfg.login,
     }
 
 
@@ -412,6 +470,7 @@ def auth_logout(request: Request, response: Response) -> dict:
         cfg = load_config()
         cfg.token = ""
         cfg.uid = ""
+        cfg.login = ""
         save_config(cfg)
     finally:
         users.reset_current_user(token_ctx, dir_ctx)
@@ -444,7 +503,7 @@ def search(q: str = "", limit: int = 10) -> dict:
 
 
 def _album_brief(a: dict) -> dict:
-    artists = ", ".join(x.get("name", "") for x in (a.get("artists") or []) if x.get("name"))
+    artists = join_artists(a.get("artists"))
     return {
         "id": a.get("id"),
         "title": a.get("title"),
@@ -536,9 +595,7 @@ def history_stats_endpoint(period: str = "all", big: bool = False) -> dict:
         try:
             full = client.album_with_tracks(alb["album_id"])
             alb["title"] = full.get("title") or alb.get("title") or ""
-            alb["artists"] = ", ".join(
-                x.get("name", "") for x in (full.get("artists") or []) if x.get("name")
-            )
+            alb["artists"] = join_artists(full.get("artists"))
             if not alb.get("cover"):
                 alb["cover"] = cover_url(
                     full.get("coverUri") or full.get("cover"),
@@ -585,9 +642,7 @@ def _fill_history_titles(client: YMClient, days: list[dict]) -> None:
                 t["version"] = r.get("version") or ""
                 t["extra"] = track_is_extra(r)
                 artists_raw = r.get("artists") or []
-                t["artists"] = ", ".join(
-                    a.get("name", "") for a in artists_raw if a.get("name")
-                )
+                t["artists"] = join_artists(artists_raw)
                 t["artist_covers"] = {
                     a.get("name", ""): cover_url(a.get("cover"), "200x200")
                     for a in artists_raw
@@ -676,18 +731,21 @@ def playlists() -> dict:
         items = client.list_playlists()
     except YMError as e:
         raise _http_error(e)
-    out = []
-    for p in items:
-        out.append(
-            {
-                "kind": p.get("kind"),
-                "title": p.get("title"),
-                "track_count": p.get("trackCount"),
-                "revision": p.get("revision"),
-                "visibility": p.get("visibility"),
-            }
-        )
-    return {"playlists": out, "uid": cfg.uid}
+    return {
+        "playlists": [_playlist_brief(p) for p in items],
+        "uid": cfg.uid,
+    }
+
+
+def _playlist_brief(p: dict, title: str = "", visibility: str = "") -> dict:
+    """Краткое описание плейлиста для ответа API (title/visibility — запасные)."""
+    return {
+        "kind": p.get("kind"),
+        "title": p.get("title") or title,
+        "track_count": p.get("trackCount") or 0,
+        "revision": p.get("revision"),
+        "visibility": p.get("visibility") or visibility,
+    }
 
 
 @app.post("/api/playlists")
@@ -702,13 +760,7 @@ def create_playlist(payload: CreatePlaylistPayload) -> dict:
         pl = client.create_playlist(title, visibility)
     except YMError as e:
         raise _http_error(e)
-    return {
-        "kind": pl.get("kind"),
-        "title": pl.get("title") or title,
-        "track_count": pl.get("trackCount") or 0,
-        "revision": pl.get("revision"),
-        "visibility": pl.get("visibility") or visibility,
-    }
+    return _playlist_brief(pl, title=title, visibility=visibility)
 
 
 @app.post("/api/playlists/rename")
@@ -724,12 +776,9 @@ def rename_playlist_endpoint(payload: PlaylistPayload) -> dict:
         pl = client.rename_playlist(payload.playlist_kind, title)
     except YMError as e:
         raise _http_error(e)
-    return {
-        "kind": pl.get("kind") or payload.playlist_kind,
-        "title": pl.get("title") or title,
-        "track_count": pl.get("trackCount") or 0,
-        "revision": pl.get("revision"),
-    }
+    out = _playlist_brief(pl, title=title)
+    out["kind"] = out["kind"] or payload.playlist_kind
+    return out
 
 
 @app.post("/api/playlists/delete")
@@ -794,10 +843,6 @@ def clear_playlist_endpoint(payload: ClearPayload) -> dict:
 # ============================================================
 # Добавление альбома в плейлист
 # ============================================================
-def _resolve_album(payload: AddPayload) -> dict:
-    return _fetch_album(payload.album, payload.album_id)
-
-
 def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
     if payload.playlist_kind in (None, ""):
         raise HTTPException(status_code=400, detail="Выберите плейлист")
@@ -810,7 +855,7 @@ def _resolve_playlist(payload: AddPayload, client: YMClient) -> dict:
 @app.post("/api/add")
 def add(payload: AddPayload) -> dict:
     _cfg, client = _require_client()
-    album = _resolve_album(payload)
+    album = _fetch_album(payload.album, payload.album_id)
     pl = _resolve_playlist(payload, client)
 
     existing = playlist_existing_keys(pl)
@@ -845,6 +890,98 @@ def album_tracks_endpoint(album: str = "", album_id: int | None = None) -> dict:
     """Список треков альбома с флагом extra (live/demo/remix/интро) и признаком already."""
     alb = _fetch_album(album, album_id)
     return {"album": _album_brief(alb), "tracks": album_tracks(alb)}
+
+
+# ============================================================
+# Админка: список сессий (профилей и устройств) + управление
+# ============================================================
+@app.get("/api/admin/sessions")
+def admin_sessions(include_empty: bool = False) -> dict:
+    """Профили (сессии/аккаунты) с устройствами — для вкладки «Сессии».
+
+    Пока без пароля. Токены не отдаём (только has_token).
+    include_empty=true — показать и пустые профили-следы.
+    """
+    try:
+        profiles = users.list_profile_summaries(include_empty=include_empty)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось прочитать профили: {e}")
+    return {
+        "profiles": profiles,
+        "current": users.current_user(),
+        "current_device": users.current_device(),
+        "users_dir": str(users.users_dir()),
+    }
+
+
+class AdminDeletePayload(BaseModel):
+    profile_id: str = ""
+    device_id: str = ""
+
+
+@app.post("/api/admin/delete-profile")
+def admin_delete_profile(payload: AdminDeletePayload) -> dict:
+    """Удалить профиль со всеми данными (папка целиком).
+
+    Свою текущую сессию удалить нельзя — иначе браузер потеряет профиль и
+    заведёт новый с нуля. Сначала переключись на другой аккаунт/браузер.
+    """
+    target = (payload.profile_id or "").strip()
+    if not target:
+        raise HTTPException(status_code=400, detail="Не указан профиль")
+    if target == users.current_user():
+        raise HTTPException(status_code=400, detail="Нельзя удалить текущую сессию")
+    ok, err = users.remove_user_profile(target)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err or "Не удалось удалить профиль")
+    return {"ok": True, "deleted": target}
+
+
+class AdminDeviceRenamePayload(BaseModel):
+    profile_id: str = ""
+    device_id: str = ""
+    name: str = ""
+
+
+@app.post("/api/admin/rename-device")
+def admin_rename_device(payload: AdminDeviceRenamePayload) -> dict:
+    """Задать (или сбросить пустым именем) подпись устройства.
+
+    Подпись идёт в дополнение к IP, а не вместо него: IP всё равно
+    показывается в списке сессий.
+    """
+    profile_id = (payload.profile_id or "").strip()
+    device_id = (payload.device_id or "").strip()
+    if not profile_id or not device_id:
+        raise HTTPException(status_code=400, detail="Не указаны профиль или устройство")
+    ok, err = users.rename_user_device(profile_id, device_id, payload.name)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err or "Не удалось сохранить имя устройства")
+    return {
+        "ok": True,
+        "profile_id": profile_id,
+        "device_id": device_id,
+        "name": (payload.name or "").strip()[:40],
+    }
+
+
+@app.post("/api/admin/delete-device")
+def admin_delete_device(payload: AdminDeletePayload) -> dict:
+    """Отвязать устройство от профиля (удалить его настройки/IP).
+
+    Текущее устройство удалить нельзя: устройство = cookie этого браузера,
+    оно может продолжать писать данные (настройки вида статистики).
+    """
+    profile_id = (payload.profile_id or "").strip()
+    device_id = (payload.device_id or "").strip()
+    if not profile_id or not device_id:
+        raise HTTPException(status_code=400, detail="Не указаны профиль или устройство")
+    if profile_id == users.current_user() and device_id == users.current_device():
+        raise HTTPException(status_code=400, detail="Нельзя удалить текущее устройство")
+    ok, err = users.remove_user_device(profile_id, device_id)
+    if not ok:
+        raise HTTPException(status_code=400, detail=err or "Не удалось удалить устройство")
+    return {"ok": True, "profile_id": profile_id, "device_id": device_id}
 
 
 # ============================================================

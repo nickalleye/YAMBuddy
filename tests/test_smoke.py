@@ -738,9 +738,15 @@ def test_cookie_keeps_profile_across_requests(tmp_path, monkeypatch):
     cookie = first.cookies.get("yambuddy_user")
     # TestClient хранит cookie — следующие запросы попадают в тот же профиль
     assert client.get("/api/config").cookies.get("yambuddy_user") is None
-    assert (tmp_path / "users" / cookie).exists()
-    # других профилей не появилось
-    assert [p.name for p in (tmp_path / "users").iterdir()] == [cookie]
+    # Пустые папки-следы не плодятся: папка профиля появляется только при записи
+    # данных, а визиты без cookie остаются лёгкими идентификаторами в cookie.
+    assert client.get("/api/config").cookies.get("yambuddy_user") is None
+    assert not (tmp_path / "users" / cookie).exists()
+    assert list((tmp_path / "users").glob("*")) == []
+
+    # а если в профиль реально записали настройки — папка появляется
+    assert client.put("/api/settings", json={"theme": "yandex"}).status_code == 200
+    assert (tmp_path / "users" / cookie / "config.json").exists()
 
 
 def test_second_browser_after_binding_gets_fresh_profile(tmp_path, monkeypatch):
@@ -902,3 +908,410 @@ def test_preview_host_uses_separate_store(tmp_path, monkeypatch):
     rr = real.get("/api/config")
     assert rr.json()["have_token"] is True
     assert str(rr.json()["path"]).startswith(str(tmp_path / "users"))
+
+
+def test_admin_sessions_lists_profiles_and_devices(tmp_path, monkeypatch):
+    """Админка: список сессий с токеном/историей/устройствами, без самого токена."""
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+
+    root = tmp_path / "users"
+    acct = root / "uid19740468"
+    (acct / "devices").mkdir(parents=True)
+    (acct / "config.json").write_text(
+        json.dumps({"token": "SECRET", "uid": "19740468", "theme": "yandex"}),
+        encoding="utf-8",
+    )
+    (acct / "history.json").write_text(
+        json.dumps({"days": [{"date": "2026-01-01"}, {"date": "2025-12-31"}]}),
+        encoding="utf-8",
+    )
+    (acct / "devices" / "devabc.json").write_text(
+        json.dumps({"stats_default": "large"}), encoding="utf-8"
+    )
+    # анонимный профиль без токена, но с историей
+    (root / "abcdef1234567890").mkdir(parents=True)
+    (root / "abcdef1234567890" / "history.json").write_text(
+        json.dumps({"days": [{"date": "2026-01-01"}]}),
+        encoding="utf-8",
+    )
+
+    client = TestClient(api.app)
+    client.cookies.set("yambuddy_account", "uid19740468")
+    r = client.get("/api/admin/sessions")
+    assert r.status_code == 200
+    data = r.json()
+
+    ids = [p["id"] for p in data["profiles"]]
+    assert "uid19740468" in ids and "abcdef1234567890" in ids
+    # профиль с токеном показывается первым
+    assert ids[0] == "uid19740468"
+
+    acct_p = next(p for p in data["profiles"] if p["id"] == "uid19740468")
+    assert acct_p["has_token"] is True
+    assert acct_p["uid"] == "19740468"
+    assert acct_p["is_account"] is True
+    assert acct_p["history_days"] == 2
+    assert [d["id"] for d in acct_p["devices"]] == ["devabc"]
+    assert acct_p["devices"][0]["stats_default"] == "large"
+    assert acct_p["updated_at"] > 0
+
+    anon_p = next(p for p in data["profiles"] if p["id"] == "abcdef1234567890")
+    assert anon_p["has_token"] is False
+    assert anon_p["history_days"] == 1
+    assert anon_p["devices"] == []
+
+    # токен наружу не отдаём
+    assert "SECRET" not in r.text
+    assert data["current"] == "uid19740468"
+
+
+def test_admin_sessions_hides_empty_profiles(tmp_path, monkeypatch):
+    """Пустые папки-следы не показываются, но видны при include_empty=true."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+
+    # настоящий профиль
+    (root / "uid19740468").mkdir(parents=True)
+    (root / "uid19740468" / "config.json").write_text(
+        '{"token": "T", "uid": "19740468"}', encoding="utf-8"
+    )
+    # пустые папки-следы
+    (root / "aaaaaaaaaaaaaaaa").mkdir(parents=True)
+    (root / "bbbbbbbbbbbbbbbb").mkdir(parents=True)
+
+    client = TestClient(api.app)
+    ids = [p["id"] for p in client.get("/api/admin/sessions").json()["profiles"]]
+    assert ids == ["uid19740468"]
+
+    all_ids = [
+        p["id"]
+        for p in client.get("/api/admin/sessions?include_empty=true").json()["profiles"]
+    ]
+    assert "aaaaaaaaaaaaaaaa" in all_ids and "bbbbbbbbbbbbbbbb" in all_ids
+
+    # профиль с токеном не считается пустым; default защищён от чистки
+    assert client.get("/api/admin/sessions?include_empty=true").json()["profiles"]
+    # include_empty — только чтение: сама папка не удаляется
+    assert (root / "aaaaaaaaaaaaaaaa").exists()
+    assert (root / "bbbbbbbbbbbbbbbb").exists()
+
+
+def test_remove_empty_profiles(tmp_path, monkeypatch):
+    """Чистка удаляет только пустые профили-следы и не трогает default."""
+    from yambuddy import config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+
+    # default — пустой, но его не удаляем (резервная копия владельца)
+    (root / "default").mkdir(parents=True)
+    # пустая папка-след
+    (root / "aaaaaaaaaaaaaaaa").mkdir(parents=True)
+    # пустая папка, но с пустым файлом конфига внутри — тоже след
+    (root / "bbbbbbbbbbbbbbbb" / "devices").mkdir(parents=True)
+    (root / "bbbbbbbbbbbbbbbb" / "config.json").write_text(
+        '{"token": "", "uid": ""}', encoding="utf-8"
+    )
+    # профиль с устройством — не пустой
+    (root / "cccccccccccccccc" / "devices").mkdir(parents=True)
+    (root / "cccccccccccccccc" / "devices" / "devabc.json").write_text(
+        '{"stats_default": "large"}', encoding="utf-8"
+    )
+    # профиль с токеном
+    (root / "uid19740468").mkdir(parents=True)
+    (root / "uid19740468" / "config.json").write_text(
+        '{"token": "T", "uid": "19740468"}', encoding="utf-8"
+    )
+
+    removed = users.remove_empty_profiles()
+    assert set(removed) == {"aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"}
+    left = {p.name for p in root.iterdir() if p.is_dir()}
+    assert left == {"default", "cccccccccccccccc", "uid19740468"}
+
+
+def test_device_ip_is_remembered(tmp_path, monkeypatch):
+    """IP устройства запоминается в devices/<dev>.json и отдаётся в /api/admin/sessions."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users" / "uid19740468"
+    root.mkdir(parents=True)
+    (root / "config.json").write_text(
+        '{"token": "T", "uid": "19740468"}', encoding="utf-8"
+    )
+
+    client = TestClient(api.app)
+    client.cookies.set("yambuddy_account", "uid19740468")
+    # первый запрос — GetDevice cookie (пассивный: файл устройства ещё не создаётся)
+    r = client.get("/api/config")
+    device = r.cookies.get("yambuddy_device")
+    assert device
+    assert not (root / "devices" / f"{device}.json").exists()
+
+    # реальная активность — сохраняем настройки устройства
+    client.put("/api/settings", json={"stats_default": "large"})
+    dev_file = root / "devices" / f"{device}.json"
+    assert dev_file.exists()
+
+    data = client.get("/api/admin/sessions").json()
+    prof = next(p for p in data["profiles"] if p["id"] == "uid19740468")
+    dev = prof["devices"][0]
+    assert dev["id"] == device
+    assert dev["stats_default"] == "large"
+    # TestClient ходит с 127.0.0.1 → в отчёте «локально»
+    assert dev["ip"] == "локально"
+    assert dev["last_seen"] > 0
+
+
+def test_remove_user_profile_and_device(tmp_path, monkeypatch):
+    """Удаление профиля (папка целиком) и отвязка устройства."""
+    from yambuddy import config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+
+    # default защищён
+    (root / "default").mkdir(parents=True)
+    (root / "default" / "config.json").write_text('{"token": "OLD"}', encoding="utf-8")
+    ok, err = users.remove_user_profile("default")
+    assert not ok and "default" in err
+    assert (root / "default").is_dir()
+
+    # некорректный id
+    assert users.remove_user_profile("../etc")[0] is False
+    assert users.remove_user_profile("")[0] is False
+    # несуществующий
+    assert users.remove_user_profile("deadbeefdeadbeef")[0] is False
+
+    # обычный профиль удаляется целиком
+    prof = root / "aaaaaaaaaaaaaaaa"
+    (prof / "devices").mkdir(parents=True)
+    (prof / "config.json").write_text('{"token": "T"}', encoding="utf-8")
+    (prof / "devices" / "devX.json").write_text('{"stats_default": "large"}', encoding="utf-8")
+    ok, err = users.remove_user_profile("aaaaaaaaaaaaaaaa")
+    assert ok, err
+    assert not prof.exists()
+
+    # отвязка устройства: удаляется только его файл
+    prof2 = root / "bbbbbbbbbbbbbbbb"
+    (prof2 / "devices").mkdir(parents=True)
+    (prof2 / "devices" / "deva.json").write_text("{}", encoding="utf-8")
+    (prof2 / "devices" / "devb.json").write_text("{}", encoding="utf-8")
+    ok, err = users.remove_user_device("bbbbbbbbbbbbbbbb", "deva")
+    assert ok, err
+    assert not (prof2 / "devices" / "deva.json").exists()
+    assert (prof2 / "devices" / "devb.json").exists()
+    # повторно — устройства уже нет
+    assert users.remove_user_device("bbbbbbbbbbbbbbbb", "deva")[0] is False
+    assert users.remove_user_device("../x", "deva")[0] is False
+
+
+def test_admin_delete_endpoints(tmp_path, monkeypatch):
+    """API: нельзя удалить текущую сессию/устройство, чужие — можно."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+
+    # чужой профиль
+    other = root / "cccccccccccccccc"
+    (other / "devices").mkdir(parents=True)
+    (other / "config.json").write_text('{"token": "T"}', encoding="utf-8")
+    (other / "devices" / "devx.json").write_text("{}", encoding="utf-8")
+    # текущий профиль
+    cur = root / "uid11111111"
+    (cur / "devices").mkdir(parents=True)
+    (cur / "config.json").write_text('{"token": "T", "uid": "11111111"}', encoding="utf-8")
+
+    client = TestClient(api.app)
+    client.cookies.set("yambuddy_account", "uid11111111")
+    device = client.get("/api/config").cookies.get("yambuddy_device")
+    assert device
+    client.put("/api/settings", json={"stats_default": "large"})
+
+    # утверждаемся, что админка видит текущую сессию и устройство
+    sessions = client.get("/api/admin/sessions").json()
+    assert sessions["current"] == "uid11111111"
+    assert sessions["current_device"] == device
+
+    # текущую сессию удалить нельзя
+    r = client.post("/api/admin/delete-profile", json={"profile_id": "uid11111111"})
+    assert r.status_code == 400
+    assert (cur / "config.json").exists()
+
+    # текущее устройство удалить нельзя
+    r = client.post(
+        "/api/admin/delete-device",
+        json={"profile_id": "uid11111111", "device_id": device},
+    )
+    assert r.status_code == 400
+    assert (cur / "devices" / f"{device}.json").exists()
+
+    # чужое устройство — можно
+    r = client.post(
+        "/api/admin/delete-device",
+        json={"profile_id": "cccccccccccccccc", "device_id": "devx"},
+    )
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert not (other / "devices" / "devx.json").exists()
+
+    # чужой профиль — можно
+    r = client.post("/api/admin/delete-profile", json={"profile_id": "cccccccccccccccc"})
+    assert r.status_code == 200
+    assert not other.exists()
+
+    # пустой запрос — 400
+    assert client.post("/api/admin/delete-profile", json={}).status_code == 400
+    assert client.post("/api/admin/delete-device", json={"profile_id": "x"}).status_code == 400
+    # default через API не удаляется
+    (root / "default").mkdir(parents=True)
+    r = client.post("/api/admin/delete-profile", json={"profile_id": "default"})
+    assert r.status_code == 400
+    assert (root / "default").is_dir()
+    # sanity: functions used directly
+    assert users.remove_user_profile("default")[0] is False
+
+
+def test_config_login_roundtrip(tmp_path):
+    """Логин аккаунта сохраняется в config.json и читается обратно."""
+    from yambuddy.config import Config, load_config, save_config
+
+    p = tmp_path / "config.json"
+    cfg = load_config(p)
+    assert cfg.login == ""  # у старых конфигов поля нет
+    cfg.token = "tok"
+    cfg.uid = "19740468"
+    cfg.login = "the-kln"
+    save_config(cfg, p)
+
+    back = load_config(p)
+    assert back.login == "the-kln"
+    assert back.uid == "19740468"
+    assert back.token == "tok"
+    assert Config.from_dict({"uid": "1"}).login == ""
+
+
+def test_admin_sessions_shows_login(tmp_path, monkeypatch):
+    """В админке профиль аккаунта отдаётся вместе с логином (для подписи «login (uid)»)."""
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+    prof = root / "uid19740468"
+    prof.mkdir(parents=True)
+    (prof / "config.json").write_text(
+        '{"token": "T", "uid": "19740468", "login": "the-kln"}', encoding="utf-8"
+    )
+
+    client = TestClient(api.app)
+    data = client.get("/api/admin/sessions").json()
+    entry = next(p for p in data["profiles"] if p["id"] == "uid19740468")
+    assert entry["login"] == "the-kln"
+    assert entry["uid"] == "19740468"
+
+
+def test_fetch_login_reads_account_login():
+    """fetch_login берёт account.login из /account/status."""
+    from yambuddy.ym import YMClient
+
+    class Fake(YMClient):
+        def account_status(self):
+            return {"account": {"uid": 1, "login": "the-kln"}}
+
+    assert Fake(token="x").fetch_login() == "the-kln"
+
+    class NoLogin(YMClient):
+        def account_status(self):
+            return {"account": {"uid": 1}}
+
+    assert NoLogin(token="x").fetch_login() == ""
+
+
+def test_rename_device_name(tmp_path, monkeypatch):
+    """Имя устройства хранится в devices/<dev>.json и идёт в дополнение к IP."""
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from yambuddy import api, config, users
+
+    monkeypatch.setattr(config, "default_config_root", lambda: tmp_path)
+    root = tmp_path / "users"
+
+    prof = root / "uid11111111"
+    (prof / "devices").mkdir(parents=True)
+    (prof / "config.json").write_text('{"token": "T", "uid": "11111111"}', encoding="utf-8")
+    (prof / "devices" / "devphone.json").write_text(
+        '{"stats_default": "large", "ip": "192.168.1.5"}', encoding="utf-8"
+    )
+
+    client = TestClient(api.app)
+    client.cookies.set("yambuddy_account", "uid11111111")
+    device = client.get("/api/config").cookies.get("yambuddy_device")
+
+    # задаём имя — остальные настройки устройства сохраняются
+    r = client.post(
+        "/api/admin/rename-device",
+        json={"profile_id": "uid11111111", "device_id": "devphone", "name": "  телефон  "},
+    )
+    assert r.status_code == 200 and r.json()["name"] == "телефон"
+    data = json.loads((prof / "devices" / "devphone.json").read_text(encoding="utf-8"))
+    assert data["name"] == "телефон"
+    assert data["stats_default"] == "large"  # вид статистики не тронут
+    assert data["ip"] == "192.168.1.5"  # IP не тронут
+
+    # админка отдаёт имя вместе с IP
+    sessions = client.get("/api/admin/sessions").json()
+    prof_entry = next(p for p in sessions["profiles"] if p["id"] == "uid11111111")
+    dev = next(d for d in prof_entry["devices"] if d["id"] == "devphone")
+    assert dev["name"] == "телефон"
+    assert dev["ip"] == "192.168.1.5"
+
+    # пустое имя сбрасывает подпись
+    ok, err = users.rename_user_device("uid11111111", "devphone", "   ")
+    assert ok, err
+    data = json.loads((prof / "devices" / "devphone.json").read_text(encoding="utf-8"))
+    assert "name" not in data
+    assert data["ip"] == "192.168.1.5"
+
+    # длинное имя обрезается
+    ok, _ = users.rename_user_device("uid11111111", "devphone", "x" * 100)
+    assert ok
+    data = json.loads((prof / "devices" / "devphone.json").read_text(encoding="utf-8"))
+    assert len(data["name"]) == 40
+
+    # чужое/несуществующее устройство
+    assert users.rename_user_device("uid11111111", "nodev", "x")[0] is False
+    assert users.rename_user_device("../x", "devphone", "x")[0] is False
+    r = client.post(
+        "/api/admin/rename-device",
+        json={"profile_id": "uid11111111", "device_id": "devphone", "name": "планшет"},
+    )
+    assert r.status_code == 200
+    r = client.post("/api/admin/rename-device", json={"profile_id": "", "device_id": ""})
+    assert r.status_code == 400
+    # имя можно задать и текущему устройству: это подпись, а не удаление
+    r = client.post(
+        "/api/admin/rename-device",
+        json={"profile_id": "uid11111111", "device_id": device, "name": "ноут"},
+    )
+    assert r.status_code == 200
+    assert json.loads(
+        (prof / "devices" / f"{device}.json").read_text(encoding="utf-8")
+    )["name"] == "ноут"

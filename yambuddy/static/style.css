@@ -440,6 +440,136 @@ a { color: var(--accent); }
   user-select: text;
 }
 
+/* --- админка: список сессий (просмотр + управление) --- */
+.session-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: var(--panel);
+}
+.session-item.current { border-color: var(--accent); }
+.session-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.session-head b { font-size: 14px; }
+.session-tag {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+.session-tag.ok { color: var(--accent); border-color: var(--accent); }
+.session-tag.account { color: var(--text); }
+.session-tag.current { color: var(--accent); border-color: var(--accent); background: var(--selected-bg); }
+.session-meta { color: var(--muted); font-size: 12px; margin-left: auto; }
+.session-devices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.session-device {
+  font-size: 12px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* --- админка: сессии, сгруппированные по аккаунту (uid) и IP --- */
+.session-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  background: var(--panel);
+}
+.session-group.current { border-color: var(--accent); }
+.session-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.session-group-title {
+  font-size: 15px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.session-ip {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: var(--bg);
+}
+.session-ip-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.session-ip-addr {
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.session-ip-count { color: var(--muted); font-size: 11px; }
+.session-device-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--border);
+  margin-left: 2px;
+}
+.session-device-id {
+  font-size: 12px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.session-device-meta { color: var(--muted); font-size: 12px; }
+.session-del {
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.55;
+}
+.session-del:hover { opacity: 1; }
+.session-rename {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.55;
+}
+.session-rename:hover { opacity: 1; }
+.session-device-name {
+  font-size: 12px;
+  color: var(--text);
+}
+.session-device-name::before { content: "«"; color: var(--muted); }
+.session-device-name::after { content: "»"; color: var(--muted); }
+.session-profiles {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.session-profile-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  padding: 2px 0;
+  font-size: 12px;
+}
+.session-profile-id {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.session-profile-meta { color: var(--muted); font-size: 11px; }
+
 /* --- мобильная вёрстка: узкий экран ~телефон --- */
 @media (max-width: 600px) {
   header { padding: 12px 16px; }
@@ -460,4 +590,5 @@ a { color: var(--accent); }
   .stats-list.large .stats-row { gap: 10px; }
   input, select { font-size: 16px; }
   button { font-size: 14px; }
+  .session-meta { margin-left: 0; }
 }

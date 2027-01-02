@@ -44,6 +44,7 @@ function showTab(name, remember = true) {
   // при переходе на «Историю» и «Статистику» сразу обновляем данные
   if (name === "history") loadHistory();
   if (name === "stats") loadStats();
+  if (name === "admin") loadAdmin();
 }
 
 function restoreTab(hasToken) {
@@ -92,11 +93,16 @@ async function api(path, opts = {}) {
 async function loadConfig() {
   const data = await api("/api/config");
   if (data.version) $("#version").textContent = "v" + data.version;
+  const login = (data.config && data.config.login) || "";
+  const who = login ? `${login} (uid ${data.config.uid || "?"})` : `uid ${data.config.uid || "?"}`;
   $("#saved-status").textContent = data.have_token
-    ? `Авторизован (uid ${data.config.uid || "?"})`
+    ? `Вход выполнен: ${who}`
     : "Не авторизован";
   updateAuthWarning(data.have_token);
   $("#auth-badge").style.display = data.have_token ? "inline" : "none";
+  if (data.have_token) {
+    $("#auth-badge").textContent = `✅ Вход выполнен: ${who}`;
+  }
   // иконка состояния во вкладке «Настройки»
   $("#auth-state-icon").textContent = data.have_token ? "✅" : "⚠️";
   // вид статистики по умолчанию из конфига (переживает перезапуск)
@@ -149,7 +155,7 @@ async function checkAuth() {
   if (st.status === "done") {
     stopPolling();
     $("#device-box").style.display = "none";
-    $("#auth-status").textContent = `Готово, uid ${st.uid}`;
+    $("#auth-status").textContent = `Готово, ${st.login || "uid " + st.uid}`;
     await loadConfig();
     await loadPlaylists();
     showTab("add");
@@ -1227,6 +1233,331 @@ $("#stats-default-view").addEventListener("change", async (e) => {
 });
 syncStatsView();
 syncStatsDefaultBtns();
+
+// ---------------------------------------------------------------- admin (сессии)
+// Список профилей/устройств, которые подключались к серверу. Пока только
+// просмотр (без пароля и без действий) — управление появится позже.
+const STATS_VIEW_LABELS = { compact: "компактный вид", extended: "мелкие значки", large: "крупные значки" };
+
+/*
+ * Возраст по timestamp с сервера. Сервер (Python) отдаёт Unix-время —
+ * это секунды; допускаем и миллисекунды (если придёт из JS), и ISO-строку.
+ */
+function fmtAge(ts) {
+  if (!ts) return "";
+  let t;
+  if (typeof ts === "number") t = ts < 1e12 ? ts * 1000 : ts;
+  else t = Date.parse(ts);
+  if (isNaN(t)) return "";
+  const diffMin = Math.floor((Date.now() - t) / 60000);
+  if (diffMin < 1) return "только что";
+  if (diffMin < 60) return `${diffMin} мин назад`;
+  const h = Math.floor(diffMin / 60);
+  if (h < 24) return `${h} ч назад`;
+  const d = Math.floor(h / 24);
+  return `${d} дн назад`;
+}
+
+function fmtBytes(n) {
+  if (!n) return "0 Б";
+  if (n < 1024) return `${n} Б`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
+  return `${(n / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+// Ключ группы: ya id профиля (uid), иначе — само имя профиля.
+// Профили одного аккаунта (uid + старые бэкапы) собираются в одну группу.
+function adminAccountKey(p) {
+  return p.uid ? `uid${p.uid}` : p.id;
+}
+
+function adminDeviceLine(d) {
+  const view = d.stats_default ? STATS_VIEW_LABELS[d.stats_default] || d.stats_default : "вид по умолчанию";
+  const when = d.last_seen ? fmtAge(d.last_seen) : fmtAge(d.mtime);
+  const ip = d.ip || "IP неизвестен";
+  return { ip, view, when, dev: d };
+}
+
+// Диалог подтверждения перед удалением (без alert/confirm-блокировок не надо, но
+// confirm — самое простое и надёжное для локального инструмента).
+function adminConfirmDeleteProfile(p) {
+  const what = p.uid ? `профиль аккаунта uid${p.uid}` : `профиль ${p.id}`;
+  return window.confirm(
+    `Удалить ${what} (${p.id})?\n\n` +
+    `Будут безвозвратно удалены: конфиг с токеном, история (${p.history_days || 0} дн.), ` +
+    `устройства (${(p.devices || []).length}), сохранённые/любимые альбомы.`
+  );
+}
+
+async function adminDeleteProfile(profileId) {
+  const st = $("#admin-status");
+  try {
+    await api("/api/admin/delete-profile", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId }),
+    });
+    if (st) st.textContent = `Удалён профиль ${profileId}`;
+    await loadAdmin();
+  } catch (e) {
+    if (st) st.textContent = e.message;
+  }
+}
+
+async function adminDeleteDevice(profileId, deviceId, ip) {
+  const st = $("#admin-status");
+  const ok = window.confirm(
+    `Отвязать устройство ${deviceId}${ip && ip !== "IP неизвестен" ? ` (${ip})` : ""} ` +
+    `от профиля ${profileId}?\n\n` +
+    `Его настройки устройства будут забыты: вид статистики, IP. ` +
+    `При следующем заходе с него устройство заведётся заново.`
+  );
+  if (!ok) return;
+  try {
+    await api("/api/admin/delete-device", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId, device_id: deviceId }),
+    });
+    if (st) st.textContent = `Отвязано устройство ${deviceId}`;
+    await loadAdmin();
+  } catch (e) {
+    if (st) st.textContent = e.message;
+  }
+}
+
+function adminIconBtn(icon, title, onClick, extraClass) {
+  const btn = document.createElement("button");
+  btn.className = "secondary session-icon-btn" + (extraClass ? " " + extraClass : "");
+  btn.type = "button";
+  btn.title = title;
+  btn.textContent = icon;
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    onClick();
+  });
+  return btn;
+}
+
+function adminDeleteBtn(title, onClick) {
+  return adminIconBtn("🗑", title, onClick, "session-del");
+}
+
+async function adminRenameDevice(profileId, deviceId, currentName) {
+  const st = $("#admin-status");
+  const answer = window.prompt(
+    `Как назвать устройство ${deviceId}?\n\n` +
+      `Например: «телефон», «планшет», «рабочий ноут». ` +
+      `Имя показывается рядом с IP. Пустое поле — убрать имя.`,
+    currentName || ""
+  );
+  if (answer === null) return; // отмена
+  const name = answer.trim().slice(0, 40);
+  try {
+    await api("/api/admin/rename-device", {
+      method: "POST",
+      body: JSON.stringify({ profile_id: profileId, device_id: deviceId, name }),
+    });
+    if (st) st.textContent = name ? `Устройство ${deviceId} — «${name}»` : `Имя устройства ${deviceId} убрано`;
+    await loadAdmin();
+  } catch (e) {
+    if (st) st.textContent = e.message;
+  }
+}
+
+function adminIpBlock(ip, entries, curProfile, curDevice) {
+  // Один блок = один IP (сессия) внутри группы-аккаунта.
+  // entries — [{profile, dev}] (устройство может принадлежать любому профилю группы).
+  const block = document.createElement("div");
+  block.className = "session-ip";
+
+  const head = document.createElement("div");
+  head.className = "session-ip-head";
+  const ipEl = document.createElement("b");
+  ipEl.textContent = ip;
+  ipEl.classList.add("session-ip-addr");
+  head.appendChild(ipEl);
+  const cnt = document.createElement("span");
+  cnt.className = "session-ip-count";
+  cnt.textContent = entries.length === 1 ? "1 устройство" : `${entries.length} устройств`;
+  head.appendChild(cnt);
+  block.appendChild(head);
+
+  entries.forEach(({ profile, dev }) => {
+    const line = adminDeviceLine(dev);
+    const row = document.createElement("div");
+    row.className = "session-device-row";
+    const devId = document.createElement("span");
+    devId.className = "session-device-id";
+    devId.textContent = line.dev.id;
+    devId.title = "ID устройства (cookie)";
+    row.appendChild(devId);
+    // имя устройства — подпись рядом с IP/id, а не замена IP
+    const devName = (line.dev.name || "").trim();
+    if (devName) {
+      const nm = document.createElement("span");
+      nm.className = "session-device-name";
+      nm.textContent = devName;
+      nm.title = "Имя устройства";
+      row.appendChild(nm);
+    }
+    const meta = document.createElement("span");
+    meta.className = "session-device-meta";
+    meta.textContent = `${line.view} · ${line.when}`;
+    row.appendChild(meta);
+    // кнопку удаления не показываем для текущего устройства
+    const isCurrent = profile.id === curProfile && dev.id === curDevice;
+    if (!isCurrent) {
+      row.appendChild(adminDeleteBtn(
+        "Отвязать устройство",
+        () => adminDeleteDevice(profile.id, dev.id, ip),
+      ));
+    }
+    row.appendChild(adminIconBtn(
+      "✏️",
+      devName ? "Переименовать устройство" : "Задать имя устройству (телефон/планшет…)",
+      () => adminRenameDevice(profile.id, dev.id, devName),
+      "session-rename",
+    ));
+    block.appendChild(row);
+  });
+  return block;
+}
+
+function adminGroupBlock(key, profiles, curId, curDevice) {
+  // Группа = аккаунт (ya id). Внутри — блоки устройств по IP.
+  const group = document.createElement("div");
+  group.className = "session-group";
+
+  const head = document.createElement("div");
+  head.className = "session-group-head";
+  const title = document.createElement("b");
+  title.className = "session-group-title";
+  const login = (profiles.find((p) => p.login) || {}).login || "";
+  title.textContent = login ? `${login} (${key})` : key;
+  title.title = login ? `Логин аккаунта и его id: ${login} (${key})` : `id профиля: ${key}`;
+  head.appendChild(title);
+
+  const acct = profiles.find((p) => p.has_token);
+  if (acct) {
+    const tag = document.createElement("span");
+    tag.className = "session-tag ok";
+    tag.textContent = "✅ вход выполнен";
+    head.appendChild(tag);
+  }
+  const hist = Math.max(0, ...profiles.map((p) => p.history_days || 0));
+  if (hist) {
+    const h = document.createElement("span");
+    h.className = "session-tag";
+    h.textContent = `${hist} дн. истории`;
+    head.appendChild(h);
+  }
+  group.appendChild(head);
+
+  // Собираем все устройства группы по IP (записи без IP — в отдельную корзину).
+  const byIp = new Map();
+  profiles.forEach((p) => {
+    (p.devices || []).forEach((d) => {
+      const ip = d.ip || "IP неизвестен";
+      if (!byIp.has(ip)) byIp.set(ip, []);
+      byIp.get(ip).push({ profile: p, dev: d });
+    });
+  });
+  // сначала устройства с известным IP, потом неизвестные
+  const ips = Array.from(byIp.keys()).sort((a, b) => (a === "IP неизвестен") - (b === "IP неизвестен"));
+  ips.forEach((ip) => group.appendChild(adminIpBlock(ip, byIp.get(ip), curId, curDevice)));
+
+  // Профили группы (без устройств) — компактной строкой для контекста
+  const profs = document.createElement("div");
+  profs.className = "session-profiles";
+  profiles.forEach((p) => {
+    const line = document.createElement("div");
+    line.className = "session-profile-line";
+    const nm = document.createElement("span");
+    nm.className = "session-profile-id";
+    nm.textContent = p.id;
+    line.appendChild(nm);
+    const meta = document.createElement("span");
+    meta.className = "session-profile-meta";
+    const parts = [];
+    if (p.history_days) parts.push(`${p.history_days} дн.`);
+    if (p.is_account) parts.push("профиль аккаунта");
+    else if (p.is_default) parts.push("старый профиль default");
+    else if (p.has_token) parts.push("старый профиль с токеном");
+    else parts.push("анонимный");
+    parts.push(`${p.files} файл. · ${fmtBytes(p.size)}`);
+    meta.textContent = parts.join(" · ");
+    line.appendChild(meta);
+    if (p.id === curId) {
+      const curTag = document.createElement("span");
+      curTag.className = "session-tag current";
+      curTag.textContent = "эта сессия";
+      line.appendChild(curTag);
+    } else if (!p.is_default) {
+      // default не удаляем: это резервная копия владельца после миграции
+      line.appendChild(adminDeleteBtn(
+        "Удалить профиль со всеми данными",
+        () => {
+          if (adminConfirmDeleteProfile(p)) adminDeleteProfile(p.id);
+        },
+      ));
+    }
+    profs.appendChild(line);
+  });
+  group.appendChild(profs);
+  return group;
+}
+
+function renderAdmin(data) {
+  const box = $("#admin-box");
+  box.innerHTML = "";
+  const profiles = data.profiles || [];
+  const cur = data.current;
+  const curDevice = data.current_device;
+  if (!profiles.length) {
+    box.innerHTML = '<p class="hint">Профилей пока нет</p>';
+    return;
+  }
+  // Группируем по ya id (uid): один аккаунт = одна группа, внутри — блоки по IP.
+  const groups = new Map();
+  profiles.forEach((p) => {
+    const key = adminAccountKey(p);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  });
+
+  // порядок групп: сначала та, где текущая сессия, потом по свежести
+  const curKey = (profiles.find((p) => p.id === cur) && adminAccountKey(profiles.find((p) => p.id === cur))) || "";
+  const keys = Array.from(groups.keys()).sort((a, b) => {
+    if ((a === curKey) !== (b === curKey)) return a === curKey ? -1 : 1;
+    const last = (k) => Math.max(0, ...groups.get(k).map((p) => p.updated_at || 0));
+    return last(b) - last(a);
+  });
+  keys.forEach((key) => {
+    const group = adminGroupBlock(key, groups.get(key), cur, curDevice);
+    if (key === curKey) group.classList.add("current");
+    box.appendChild(group);
+  });
+}
+
+async function loadAdmin() {
+  const box = $("#admin-box");
+  const st = $("#admin-status");
+  if (!box) return;
+  box.innerHTML = '<p class="hint">Загружаю сессии...</p>';
+  if (st) st.textContent = "";
+  try {
+    const data = await api("/api/admin/sessions");
+    renderAdmin(data);
+    if (st) {
+      const n = (data.profiles || []).length;
+      st.textContent = n ? `Всего: ${n}` : "";
+    }
+  } catch (e) {
+    box.innerHTML = "";
+    if (st) st.textContent = e.message;
+  }
+}
+
+if ($("#btn-admin-load")) $("#btn-admin-load").addEventListener("click", () => loadAdmin());
 
 // ---------------------------------------------------------------- init
 loadConfig().then((cfg) => {

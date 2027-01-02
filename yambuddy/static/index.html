@@ -20,6 +20,7 @@
       <button data-tab="history">История</button>
       <button data-tab="stats">Статистика</button>
       <button data-tab="auth">Настройки</button>
+      <button data-tab="admin">Сессии</button>
     </nav>
 
     <div id="auth-warning" class="card warn" style="display:none">
@@ -169,6 +170,22 @@
         </span>
       </div>
       <p id="history-io-status" class="status"></p>
+    </section>
+
+    <!-- ================= ADMIN (сессии) ================= -->
+    <section id="tab-admin" class="tab">
+      <h2>Сессии</h2>
+      <p class="hint">
+        Профили и устройства, которые подключались к этому серверу. Каждая
+        сессия хранит свой конфиг, историю и настройки устройств.
+        Можно удалить профиль целиком и отвязать отдельное устройство.
+        Пустые профили-следы (без токена, истории и устройств) скрыты.
+      </p>
+      <div class="row">
+        <button id="btn-admin-load" class="secondary" type="button" title="Обновить список сессий">⟳ Обновить</button>
+        <span id="admin-status" class="status"></span>
+      </div>
+      <div id="admin-box"></div>
     </section>
 
     <!-- ================= ADD ================= -->

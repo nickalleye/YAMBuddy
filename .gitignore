@@ -14,6 +14,8 @@ __pycache__/
 .venv-build/
 dist/
 build/pyinstaller/
+# Артефакты сборки (toc/pkg/pyz/отчёты): в них пути сборщика и они не нужны в репе
+build/YAMBuddy/
 
 # Локальные данные пользователя (на случай, если окажутся в репе)
 history.json

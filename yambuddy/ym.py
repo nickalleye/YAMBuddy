@@ -13,6 +13,8 @@ from typing import Any
 
 import requests
 
+from . import __version__
+
 API_BASE = "https://api.music.yandex.net"
 OAUTH_BASE = "https://oauth.yandex.ru"
 
@@ -23,7 +25,7 @@ CLIENT_SECRET = "53bc75238f0c4d08a118e51fe9203300"
 
 HEADERS = {
     "X-Yandex-Music-Client": "YandexMusicAndroid/24023621",
-    "User-Agent": "YAMBuddy/0.1",
+    "User-Agent": f"YAMBuddy/{__version__}",
 }
 
 
@@ -124,6 +126,15 @@ class YMClient:
             raise YMError("Не удалось получить uid аккаунта из /account/status")
         self.uid = str(uid)
         return self.uid
+
+    def fetch_login(self) -> str:
+        """Логин аккаунта (без пароля/почты) из /account/status.
+
+        Возвращает пустую строку, если API логин не отдал.
+        """
+        status = self.account_status()
+        account = status.get("account") or {}
+        return str(account.get("login") or "")
 
     # ------------------------------------------------------------ Поиск / альбомы
     def search_albums(self, text: str, page: int = 0) -> list[dict]:
